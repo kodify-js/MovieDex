@@ -24,13 +24,16 @@ class WatchHistoryItemAdapter extends TypeAdapter<WatchHistoryItem> {
       watchedAt: fields[4] as DateTime,
       progress: fields[5] as Duration?,
       totalDuration: fields[6] as Duration?,
+      episodeNumber: fields[7] as int?,
+      episodeTitle: fields[8] as String?,
+      content: (fields[9] as Map?)?.cast<String, dynamic>(),
     );
   }
 
   @override
   void write(BinaryWriter writer, WatchHistoryItem obj) {
     writer
-      ..writeByte(7)
+      ..writeByte(10)
       ..writeByte(0)
       ..write(obj.contentId)
       ..writeByte(1)
@@ -44,7 +47,13 @@ class WatchHistoryItemAdapter extends TypeAdapter<WatchHistoryItem> {
       ..writeByte(5)
       ..write(obj.progress)
       ..writeByte(6)
-      ..write(obj.totalDuration);
+      ..write(obj.totalDuration)
+      ..writeByte(7)
+      ..write(obj.episodeNumber)
+      ..writeByte(8)
+      ..write(obj.episodeTitle)
+      ..writeByte(9)
+      ..write(obj.content);
   }
 
   @override
