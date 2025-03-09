@@ -142,7 +142,8 @@ class Vidsrc {
       if (lines[i].contains('#EXT-X-STREAM-INF')) {
         final quality = _extractQuality(lines[i]);
         if (quality != null && i + 1 < lines.length) {
-          final streamUrl = _resolveStreamUrl(lines[i + 1].split('./')[1].trim(), baseUrl);
+          
+          final streamUrl = lines[i + 1].contains("./")?_resolveStreamUrl(lines[i + 1].split('./')[1].trim(), baseUrl):lines[i+1];
           sources.add(SourceClass(quality: quality, url: streamUrl));
         }
       }
