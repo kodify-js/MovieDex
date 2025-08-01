@@ -13,6 +13,7 @@
 
 import 'dart:convert';
 
+import 'package:appwrite/models.dart';
 import 'package:html/parser.dart';
 import 'package:http/http.dart' as http;
 import 'package:moviedex/api/class/source_class.dart';
@@ -40,15 +41,13 @@ class Vidzee {
   Future<List<StreamClass>> getStream() async {
     final List<StreamClass> streams = [];
     try {
-      for (int i = 1; i <= 6; i++) {
+      final lang = [];
+      for (int i = 1; i <= 3; i++) {
         final baseUrl = _buildStreamUrl(i);
         final response = await http.get(Uri.parse(baseUrl), headers: {
           'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3',
-          'referer':
-              'https://player.vidzee.wtf/embed/${type == ContentType.movie.value ? "movie" : "tv"}/${id}',
-          'Origin': 'https://player.vidzee.wtf',
-          "if-none-match": "cj1lgmh7z085j",
+          'origin': 'https://player.vidzee.wtf',
           'Accept': '*/*',
         }).timeout(const Duration(seconds: 5));
         isError = response.statusCode != 200;
@@ -60,9 +59,12 @@ class Vidzee {
         if (stream.isError) {
           continue; // Skip to next server if error
         }
+        if (lang.contains(stream.language)) {
+          stream.language = "${stream.language}-$i";
+        }
+        lang.add(stream.language);
         streams.add(stream);
       }
-      print('Vidzee Streams: ${streams}');
       return streams;
     } catch (e) {
       isError = true;
@@ -95,15 +97,14 @@ class Vidzee {
     final url =
         Uri.parse(content['link']).queryParameters['url'] ?? content['link'];
     if (_isValidStreamUrl(url)) {
-      final sources = await _getSources(url);
-      if (sources.isNotEmpty) {
-        streams = StreamClass(
-            language: content['lang'],
-            url: url,
-            sources: sources,
-            subtitles: subtitles,
-            isError: isError);
-      }
+      final sources = await _getSources(url, document['headers']['Referer']);
+      streams = StreamClass(
+          language: content['lang'],
+          url: url,
+          sources: sources,
+          subtitles: subtitles,
+          baseUrl: "https://player.vidzee.wtf",
+          isError: isError);
     }
 
     return streams;
@@ -116,12 +117,20 @@ class Vidzee {
         url.contains('player');
   }
 
-  Future<List<SourceClass>> _getSources(String url) async {
+  Future<List<SourceClass>> _getSources(String url, String referer) async {
     try {
-      final response =
-          await http.get(Uri.parse(url)).timeout(const Duration(seconds: 5));
-
+      final response = await http.get(Uri.parse(url), headers: {
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3',
+        'origin': 'https://player.vidzee.wtf',
+        'Accept': '*/*',
+        'referer': referer,
+      }).timeout(const Duration(seconds: 5));
       // Extract quality options
+      if (response.body.toString().contains(".ts") &&
+          !response.body.toString().contains(".m3u8")) {
+        return [SourceClass(quality: 'auto', url: url)];
+      }
       final qualities = _parseQualities(response.body, url);
       if (qualities.isEmpty) {
         return [];
