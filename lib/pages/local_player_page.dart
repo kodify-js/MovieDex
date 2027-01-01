@@ -16,6 +16,7 @@ import 'package:moviedex/utils/orientation.dart';
 import 'package:moviedex/widgets/ambient.dart';
 import 'package:moviedex/widgets/motion.dart';
 import 'package:moviedex/widgets/page_header.dart';
+import 'package:moviedex/widgets/player_keyboard.dart';
 import 'package:moviedex/widgets/player_sheet.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:screen_brightness/screen_brightness.dart';
@@ -23,15 +24,17 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 import 'package:volume_controller/volume_controller.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:window_manager/window_manager.dart';
 
-/// True if the in-app player works on this platform. Linux has no
-/// video_player implementation, so files open in the system player there.
+/// True if the in-app player works on this platform (on Linux through fvp,
+/// registered in main.dart).
 bool get canPlayLocalFilesInApp =>
     !kIsWeb &&
     (Platform.isAndroid ||
         Platform.isIOS ||
         Platform.isMacOS ||
-        Platform.isWindows);
+        Platform.isWindows ||
+        Platform.isLinux);
 
 /// Opens a downloaded file.
 Future<void> openDownloadedFile(BuildContext context,
@@ -156,6 +159,11 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
   ({IconData icon, String text, double? level})? _hud;
   Timer? _hudTimer;
 
+  final _focusNode = FocusNode();
+  double _volume = 1;
+  bool _muted = false;
+  bool _fullscreen = false;
+
   static bool get _mobile => Platform.isAndroid || Platform.isIOS;
 
   MediaItem get _item => _queue[_index];
@@ -230,6 +238,7 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
       if (!mounted || _controller != controller) return;
       await controller.setPlaybackSpeed(_speed);
       await controller.setLooping(_repeat);
+      await controller.setVolume(_muted ? 0 : _volume);
       if (!mounted || _controller != controller) return;
       _systemMedia.attach(
         controller,
@@ -422,6 +431,94 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
     controller.value.isPlaying ? controller.pause() : controller.play();
     setState(() => _showControls = true);
     _scheduleHide();
+  }
+
+  void _setVolume(double volume, {bool muted = false}) {
+    _volume = volume.clamp(0.0, 1.0);
+    _muted = muted;
+    _controller?.setVolume(_muted ? 0 : _volume);
+    _showHud(
+      _muted ? AppIcons.mute : AppIcons.volume,
+      _muted ? 'Muted' : '${(_volume * 100).round()}%',
+      level: _muted ? 0 : _volume,
+    );
+  }
+
+  Future<void> _setFullscreen(bool on) async {
+    if (_mobile || on == _fullscreen) return;
+    setState(() => _fullscreen = on);
+    try {
+      await windowManager.ensureInitialized();
+      await windowManager.setFullScreen(on);
+    } catch (e) {
+      debugPrint('Could not change fullscreen: $e');
+      if (mounted) setState(() => _fullscreen = !on);
+    }
+  }
+
+  bool _handleShortcut(PlayerShortcut shortcut, int digit) {
+    if (_locked) {
+      if (shortcut == PlayerShortcut.lock) {
+        _setLocked(false);
+      } else if (shortcut == PlayerShortcut.back) {
+        _fullscreen ? _setFullscreen(false) : Navigator.maybePop(context);
+      }
+      return true;
+    }
+    final seek = SettingsService.instance.seekDuration;
+    switch (shortcut) {
+      case PlayerShortcut.playPause:
+        _togglePlay();
+      case PlayerShortcut.seekBack:
+        _seekBy(-seek);
+      case PlayerShortcut.seekForward:
+        _seekBy(seek);
+      case PlayerShortcut.seekPercent:
+        if (!_ready) break;
+        _controller!.seekTo(_controller!.value.duration * (digit / 10));
+        _showHud(AppIcons.seekForward, '${digit * 10}%');
+        _scheduleHide();
+      case PlayerShortcut.volumeUp:
+        _setVolume(_volume + 0.1);
+      case PlayerShortcut.volumeDown:
+        _setVolume(_volume - 0.1);
+      case PlayerShortcut.mute:
+        _setVolume(_volume, muted: !_muted);
+      case PlayerShortcut.fullscreen:
+        _setFullscreen(!_fullscreen);
+      case PlayerShortcut.subtitles:
+        if (_subtitles.isNotEmpty) _subtitlesOn = !_subtitlesOn;
+        _showHud(
+            AppIcons.captions,
+            _subtitles.isEmpty
+                ? 'No subtitles'
+                : _subtitlesOn
+                    ? 'Subtitles on'
+                    : 'Subtitles off');
+      case PlayerShortcut.slower || PlayerShortcut.faster:
+        _setSpeed(stepSpeed(PlayerControls.speeds, _speed,
+            faster: shortcut == PlayerShortcut.faster));
+        _showHud(AppIcons.speed, '$_speed×');
+      case PlayerShortcut.previous:
+        if (_index > 0) _playAt(_index - 1);
+      case PlayerShortcut.next:
+        if (_hasNext) _playAt(_index + 1);
+      case PlayerShortcut.queue:
+        if (_queue.length > 1) setState(() => _showQueue = !_showQueue);
+      case PlayerShortcut.lock:
+        _setLocked(true);
+      case PlayerShortcut.back:
+        if (_showQueue) {
+          setState(() => _showQueue = false);
+        } else if (_fullscreen) {
+          _setFullscreen(false);
+        } else {
+          Navigator.maybePop(context);
+        }
+      case PlayerShortcut.help:
+        unawaited(showPlayerShortcuts(context));
+    }
+    return true;
   }
 
   void _setLocked(bool locked) {
@@ -746,6 +843,10 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
     if (_brightnessChanged) {
       ScreenBrightness().resetScreenBrightness().catchError((_) {});
     }
+    _focusNode.dispose();
+    if (_fullscreen) {
+      unawaited(windowManager.setFullScreen(false).catchError((_) {}));
+    }
     restoreUiAfterPlayer();
     super.dispose();
   }
@@ -770,133 +871,130 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
           _scheduleHide();
         }
       },
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.space): _togglePlay,
-          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-              _seekBy(-seek),
-          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-              _seekBy(seek),
-          const SingleActivator(LogicalKeyboardKey.escape): () =>
-              Navigator.maybePop(context),
-        },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            body: Stack(
-              fit: StackFit.expand,
-              children: [
-                // Behind the controls: a double-tap detector above them would
-                // delay every button press.
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _toggleControls,
-                  onDoubleTapDown: (details) {
-                    final half = MediaQuery.sizeOf(context).width / 2;
-                    _seekBy(details.globalPosition.dx < half ? -seek : seek);
-                  },
-                  onDoubleTap: () {},
-                  onLongPressStart: (_) => _boost(true),
-                  onLongPressEnd: (_) => _boost(false),
-                  onLongPressCancel: () => _boost(false),
-                  onVerticalDragStart: _mobile ? _startSwipe : null,
-                  onVerticalDragUpdate: _mobile ? _updateSwipe : null,
-                  onVerticalDragEnd:
-                      _mobile ? (_) => _swipeVolume = null : null,
-                  child: _ready
-                      ? ClipRect(
-                          child: FittedBox(
-                            fit: _fit.box,
-                            child: SizedBox.fromSize(
-                              size: controller!.value.size,
-                              child: VideoPlayer(controller),
-                            ),
+      child: PlayerKeyboard(
+        focusNode: _focusNode,
+        onShortcut: _handleShortcut,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Behind the controls: a double-tap detector above them would
+              // delay every button press.
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _toggleControls,
+                onDoubleTapDown: (details) {
+                  final half = MediaQuery.sizeOf(context).width / 2;
+                  _seekBy(details.globalPosition.dx < half ? -seek : seek);
+                },
+                onDoubleTap: () {},
+                onLongPressStart: (_) => _boost(true),
+                onLongPressEnd: (_) => _boost(false),
+                onLongPressCancel: () => _boost(false),
+                onVerticalDragStart: _mobile ? _startSwipe : null,
+                onVerticalDragUpdate: _mobile ? _updateSwipe : null,
+                onVerticalDragEnd: _mobile ? (_) => _swipeVolume = null : null,
+                child: _ready
+                    ? ClipRect(
+                        child: FittedBox(
+                          fit: _fit.box,
+                          child: SizedBox.fromSize(
+                            size: controller!.value.size,
+                            child: VideoPlayer(controller),
                           ),
-                        )
-                      : null,
+                        ),
+                      )
+                    : null,
+              ),
+              if (subtitle != null)
+                SubtitleText(subtitle, raised: controls && !_locked),
+              if (!_ready || controller!.value.isBuffering)
+                const IgnorePointer(
+                  child: Center(child: CircularProgressIndicator()),
                 ),
-                if (subtitle != null)
-                  SubtitleText(subtitle, raised: controls && !_locked),
-                if (!_ready || controller!.value.isBuffering)
-                  const IgnorePointer(
-                    child: Center(child: CircularProgressIndicator()),
-                  ),
-                AnimatedOpacity(
-                  opacity: controls ? 1 : 0,
-                  duration: Motion.of(context, Motion.medium),
-                  child: IgnorePointer(
-                    ignoring: !controls,
-                    child: _locked
-                        ? LockedControls(onUnlock: () => _setLocked(false))
-                        : PlayerControls(
-                            title: _item.title,
-                            subtitle: _queue.length > 1
-                                ? '${_index + 1} of ${_queue.length}'
-                                : null,
-                            ready: _ready,
-                            playing: controller?.value.isPlaying ?? false,
-                            position: _drag != null
-                                ? Duration(milliseconds: _drag!.round())
-                                : controller?.value.position ?? Duration.zero,
-                            duration:
-                                controller?.value.duration ?? Duration.zero,
-                            speed: _speed,
-                            seekSeconds: seek,
-                            queueOpen: _showQueue,
-                            subtitlesOn: _subtitles.isNotEmpty && _subtitlesOn,
-                            onClose: () => Navigator.pop(context),
-                            onPlayPause: _togglePlay,
-                            onSeekBy: _seekBy,
-                            onDrag: (v) => setState(() => _drag = v),
-                            onDragEnd: (v) async {
-                              await controller
-                                  ?.seekTo(Duration(milliseconds: v.round()));
-                              if (mounted) setState(() => _drag = null);
-                              _scheduleHide();
-                            },
-                            onSpeed: _setSpeed,
-                            onPrevious:
-                                _index > 0 ? () => _playAt(_index - 1) : null,
-                            onNext: _hasNext ? () => _playAt(_index + 1) : null,
-                            onQueue: _queue.length > 1
-                                ? () => setState(() => _showQueue = !_showQueue)
-                                : null,
-                            onLock: () => _setLocked(true),
-                            onSubtitles: _openSubtitles,
-                            onOptions: _openOptions,
-                            onFit: () => _setFit(VideoFit.values[
-                                (_fit.index + 1) % VideoFit.values.length]),
-                            onRotate: _mobile
-                                ? () => _orient(!(_landscape ?? true))
-                                : null,
-                          ),
-                  ),
+              AnimatedOpacity(
+                opacity: controls ? 1 : 0,
+                duration: Motion.of(context, Motion.medium),
+                child: IgnorePointer(
+                  ignoring: !controls,
+                  child: _locked
+                      ? LockedControls(onUnlock: () => _setLocked(false))
+                      : PlayerControls(
+                          title: _item.title,
+                          subtitle: _queue.length > 1
+                              ? '${_index + 1} of ${_queue.length}'
+                              : null,
+                          ready: _ready,
+                          playing: controller?.value.isPlaying ?? false,
+                          position: _drag != null
+                              ? Duration(milliseconds: _drag!.round())
+                              : controller?.value.position ?? Duration.zero,
+                          duration: controller?.value.duration ?? Duration.zero,
+                          speed: _speed,
+                          seekSeconds: seek,
+                          queueOpen: _showQueue,
+                          subtitlesOn: _subtitles.isNotEmpty && _subtitlesOn,
+                          onClose: () => Navigator.pop(context),
+                          onPlayPause: _togglePlay,
+                          onSeekBy: _seekBy,
+                          onDrag: (v) => setState(() => _drag = v),
+                          onDragEnd: (v) async {
+                            await controller
+                                ?.seekTo(Duration(milliseconds: v.round()));
+                            if (!mounted) return;
+                            setState(() => _drag = null);
+                            // The slider takes focus and the arrow keys.
+                            _focusNode.requestFocus();
+                            _scheduleHide();
+                          },
+                          onSpeed: _setSpeed,
+                          onSpeedMenuOpened: () => _hideTimer?.cancel(),
+                          onSpeedMenuClosed: _scheduleHide,
+                          onPrevious:
+                              _index > 0 ? () => _playAt(_index - 1) : null,
+                          onNext: _hasNext ? () => _playAt(_index + 1) : null,
+                          onQueue: _queue.length > 1
+                              ? () => setState(() => _showQueue = !_showQueue)
+                              : null,
+                          onLock: () => _setLocked(true),
+                          onSubtitles: _openSubtitles,
+                          onOptions: _openOptions,
+                          onFit: () => _setFit(VideoFit.values[
+                              (_fit.index + 1) % VideoFit.values.length]),
+                          onRotate: _mobile
+                              ? () => _orient(!(_landscape ?? true))
+                              : null,
+                          onFullscreen: _mobile
+                              ? null
+                              : () => _setFullscreen(!_fullscreen),
+                          fullscreen: _fullscreen,
+                        ),
                 ),
-                if (_boosting)
-                  const _Hud(icon: AppIcons.speed, text: '2× speed')
-                else if (_hud case final hud? when !pip)
-                  _Hud(icon: hud.icon, text: hud.text, level: hud.level),
-                if (_showQueue && !pip)
-                  UpNextPanel(
-                    queue: _queue,
-                    index: _index,
-                    onSelect: _playAt,
-                    onClose: () => setState(() => _showQueue = false),
-                    onReorder: (from, to) => setState(() {
-                      final current = _item;
-                      _queue.insert(to, _queue.removeAt(from));
-                      _index = _queue.indexWhere((m) => identical(m, current));
-                      _updateSystemQueue();
-                    }),
-                    onRemove: (i) => setState(() {
-                      _queue.removeAt(i);
-                      if (i < _index) _index--;
-                      _updateSystemQueue();
-                    }),
-                  ),
-              ],
-            ),
+              ),
+              if (_boosting)
+                const PlayerHud(icon: AppIcons.speed, text: '2× speed')
+              else if (_hud case final hud? when !pip)
+                PlayerHud(icon: hud.icon, text: hud.text, level: hud.level),
+              if (_showQueue && !pip)
+                UpNextPanel(
+                  queue: _queue,
+                  index: _index,
+                  onSelect: _playAt,
+                  onClose: () => setState(() => _showQueue = false),
+                  onReorder: (from, to) => setState(() {
+                    final current = _item;
+                    _queue.insert(to, _queue.removeAt(from));
+                    _index = _queue.indexWhere((m) => identical(m, current));
+                    _updateSystemQueue();
+                  }),
+                  onRemove: (i) => setState(() {
+                    _queue.removeAt(i);
+                    if (i < _index) _index--;
+                    _updateSystemQueue();
+                  }),
+                ),
+            ],
           ),
         ),
       ),
@@ -991,11 +1089,11 @@ class SubtitleText extends StatelessWidget {
 }
 
 /// Short-lived message over the video: volume, brightness, seek, speed.
-class _Hud extends StatelessWidget {
+class PlayerHud extends StatelessWidget {
   final IconData icon;
   final String text;
   final double? level;
-  const _Hud({required this.icon, required this.text, this.level});
+  const PlayerHud({required this.icon, required this.text, this.level});
 
   @override
   Widget build(BuildContext context) {
@@ -1132,6 +1230,8 @@ class PlayerControls extends StatelessWidget {
   final ValueChanged<double> onDrag;
   final ValueChanged<double> onDragEnd;
   final ValueChanged<double> onSpeed;
+  final VoidCallback? onSpeedMenuOpened;
+  final VoidCallback? onSpeedMenuClosed;
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final VoidCallback? onQueue;
@@ -1164,6 +1264,8 @@ class PlayerControls extends StatelessWidget {
     required this.onDrag,
     required this.onDragEnd,
     required this.onSpeed,
+    this.onSpeedMenuOpened,
+    this.onSpeedMenuClosed,
     this.onPrevious,
     this.onNext,
     this.onQueue,
@@ -1364,7 +1466,12 @@ class PlayerControls extends StatelessWidget {
                           PopupMenuButton<double>(
                             tooltip: 'Playback speed',
                             initialValue: speed,
-                            onSelected: onSpeed,
+                            onOpened: onSpeedMenuOpened,
+                            onCanceled: onSpeedMenuClosed,
+                            onSelected: (value) {
+                              onSpeed(value);
+                              onSpeedMenuClosed?.call();
+                            },
                             itemBuilder: (_) => [
                               for (final s in speeds)
                                 PopupMenuItem(value: s, child: Text('$s×')),

@@ -6,12 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:moviedex/api/class/content_class.dart';
+import 'package:moviedex/components/download_icon_widget.dart';
 import 'package:moviedex/components/responsive_navigation.dart';
+import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/pages/auth/login_page.dart';
 import 'package:moviedex/pages/auth/signup_page.dart';
 import 'package:moviedex/pages/local_player_page.dart';
 import 'package:moviedex/pages/splash_screen.dart';
 import 'package:moviedex/pages/watch_page.dart';
+import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/hive_helper.dart';
 import 'package:moviedex/services/media_library.dart';
@@ -68,6 +71,69 @@ void main() {
   tearDownAll(() async {
     await Hive.close();
     await dir.delete(recursive: true);
+  });
+
+  testWidgets('desktop Download aligns with Play and opens download actions',
+      (tester) async {
+    final data = Contentclass(
+      id: 42,
+      backdrop: '',
+      title: 'Example',
+      language: 'en',
+      genres: [],
+      type: 'tv',
+      description: '',
+      poster: '',
+    );
+    final downloads = DownloadsProvider.instance;
+    addTearDown(() => downloads.removeDownload(data.id));
+    var requests = 0;
+    await _pump(
+      tester,
+      Scaffold(
+        body: Wrap(
+          spacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            GlassButton(label: 'Play', primary: true, onPressed: () {}),
+            DownloadIconWidget(
+              contentId: data.id,
+              data: data,
+              inline: true,
+              onDownload: (_) async {
+                requests++;
+              },
+            ),
+          ],
+        ),
+      ),
+      size: _sizes['desktop']!,
+    );
+
+    final download = find.text('Download episodes');
+    final play = find.widgetWithText(GlassButton, 'Play');
+    final button = find.widgetWithText(GlassButton, 'Download episodes');
+    expect(tester.getRect(button).height, tester.getRect(play).height);
+    expect(tester.getCenter(button).dy, tester.getCenter(play).dy);
+    await tester.tap(download);
+    await tester.pump();
+    expect(requests, 1);
+
+    downloads.updateProgress(
+      data.id,
+      0.5,
+      DownloadStatus.downloading,
+      data.title,
+      '',
+      '720p',
+      seasonNumber: 1,
+      episodeNumber: 1,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Downloading'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pause'), findsOneWidget);
+    expect(find.text('Download more episodes'), findsOneWidget);
   });
 
   group('media library', () {

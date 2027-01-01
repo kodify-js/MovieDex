@@ -17,6 +17,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:fvp/fvp.dart' as fvp;
 import 'package:moviedex/utils/app_icons.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:moviedex/api/class/content_class.dart';
@@ -97,6 +98,14 @@ void _registerHiveAdapters() {
 Future<void> main() async {
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    // video_player has no Linux backend of its own. Other platforms keep
+    // their existing implementation.
+    if (!kIsWeb) {
+      fvp.registerWith(options: {
+        'platforms': ['linux'],
+      });
+    }
 
     // Never let an uncaught error take the whole app down.
     FlutterError.onError = (details) {

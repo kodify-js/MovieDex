@@ -10,6 +10,8 @@
  * Part of MovieDex - MIT Licensed
  */
 
+import 'dart:io' show FileSystemException;
+
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -45,6 +47,11 @@ class HiveHelper {
   static Future<Box<T>> _openWithRecovery<T>(String name) async {
     try {
       return await Hive.openBox<T>(name, crashRecovery: true);
+    } on FileSystemException catch (e) {
+      // In use by another running copy, or unreadable right now. The data is
+      // not corrupted, so never delete it.
+      debugPrint('Hive box "$name" is unavailable: $e');
+      rethrow;
     } catch (e) {
       debugPrint('Hive box "$name" failed to open ($e) – recreating it');
       try {

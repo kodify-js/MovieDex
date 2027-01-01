@@ -569,11 +569,13 @@ class _InfopageState extends State<Infopage> {
     );
   }
 
-  Widget _buildDownloadIcon(Contentclass data) {
+  Widget _buildDesktopDownload(Contentclass data, {bool inline = false}) {
     return DownloadIconWidget(
       contentId: data.id,
       data: data,
       onDownload: (data) => _handleDownload(data),
+      inline: inline,
+      isLoadingStream: _isLoadingStream,
     );
   }
 
@@ -936,7 +938,7 @@ class _InfopageState extends State<Infopage> {
                     children: [
                       _buildMobileListButton(data),
                       if (!_isMobilePlatform && !kIsWeb)
-                        _buildDownloadIcon(data),
+                        _buildDesktopDownload(data),
                       _buildShareAction(data),
                       if (_trailers.isNotEmpty)
                         _buildIconAction(
@@ -1080,7 +1082,7 @@ class _InfopageState extends State<Infopage> {
             if (_isMobilePlatform)
               _buildDownloadButton(data, expand: false)
             else if (!kIsWeb)
-              _buildDownloadIcon(data),
+              _buildDesktopDownload(data, inline: true),
             if (_trailers.isNotEmpty)
               GlassButton(
                 icon: AppIcons.film,

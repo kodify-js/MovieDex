@@ -85,6 +85,16 @@ flutter run --dart-define-from-file=env.json
 Secrets are read at build time with `--dart-define`, so there is nothing to
 edit in `lib/api/secrets.dart`. Only `TMDB_API_KEY` is required.
 
+### Linux package
+
+```bash
+scripts/package_linux.sh   # build/linux/MovieDex-<version>-linux-<arch>.tar.gz
+```
+
+Unpack the archive and run `./install.sh` to add MovieDex to your app menu
+(no root needed), or start `./moviedex` directly. `./install.sh --uninstall`
+removes it. The keys in `env.json` are compiled into the app.
+
 ### Optional: accounts & cloud sync (Appwrite)
 
 1. Create a project in the [Appwrite Console](https://cloud.appwrite.io/). Add a
@@ -152,6 +162,24 @@ every pull request.
   You can change the location in *Settings › Downloads*.
 * **iOS:** the app's Documents folder.
 * **Desktop:** `~/Downloads/MovieDex`.
+
+### Keyboard shortcuts (video players)
+
+| Key | Action |
+| --- | --- |
+| `Space` / `K` | Play or pause |
+| `←` / `→` | Skip back / forward (step set in *Settings › Playback*) |
+| `0` – `9` | Jump to 0% – 90% |
+| `↑` / `↓` | Volume |
+| `M` | Mute |
+| `F` | Fullscreen |
+| `C` | Subtitles on or off |
+| `<` / `>` | Slower / faster |
+| `P` / `N` | Previous / next episode or video |
+| `E` | Episodes or queue |
+| `L` | Lock or unlock controls |
+| `Esc` | Close menu, exit fullscreen |
+| `?` | Show this list in the app |
 
 ### Known limitations
 

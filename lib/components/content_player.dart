@@ -28,7 +28,8 @@ import 'package:moviedex/api/class/server_class.dart';
 import 'package:moviedex/api/class/source_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
 import 'package:moviedex/components/episode_list_player.dart';
-import 'package:moviedex/pages/local_player_page.dart' show PlayerControls;
+import 'package:moviedex/pages/local_player_page.dart'
+    show PlayerControls, PlayerHud;
 import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/utils.dart';
 import 'package:video_player/video_player.dart';
@@ -39,6 +40,7 @@ import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/system_media_playback.dart';
 import 'package:moviedex/utils/orientation.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:moviedex/widgets/player_keyboard.dart';
 import 'package:moviedex/widgets/player_tap_area.dart';
 import '../api/class/subtitle_class.dart';
 import '../services/subtitle_service.dart';
@@ -207,7 +209,13 @@ class _ContentPlayerState extends State<ContentPlayer>
   double _volume = 1.0;
   bool _isMuted = false;
 
-  // Add new variable for keyboard focus
+  /// Short feedback for a keyboard shortcut ("40%").
+  ({IconData icon, String text, double? level})? _hud;
+  Timer? _hudTimer;
+
+  /// The track to restore when subtitles are turned back on.
+  SubtitleClass? _lastSubtitle;
+
   final FocusNode _playerFocusNode = FocusNode();
 
   // Add flag to track if we're on a desktop platform
@@ -870,6 +878,7 @@ class _ContentPlayerState extends State<ContentPlayer>
     _systemMedia.detach();
     _controller?.dispose();
     _hideTimer?.cancel();
+    _hudTimer?.cancel();
     _seekForwardAnimationController.dispose();
     _seekRewindAnimationController.dispose();
 
@@ -1037,11 +1046,8 @@ class _ContentPlayerState extends State<ContentPlayer>
       _volume = (_volume + amount).clamp(0.0, 1.0);
       _controller!.setVolume(_volume);
       _isMuted = _volume == 0;
-
-      // Show volume indicator temporarily
-      _isCountrollesVisible = true;
-      _cancelAndRestartHideTimer();
     });
+    _showVolumeHud();
   }
 
   void _toggleMute() {
@@ -1058,84 +1064,128 @@ class _ContentPlayerState extends State<ContentPlayer>
         _controller!.setVolume(0);
         _isMuted = true;
       }
+    });
+    _showVolumeHud();
+  }
 
-      // Show controls when mute state changes
-      _isCountrollesVisible = true;
-      _cancelAndRestartHideTimer();
+  void _showHud(IconData icon, String text, {double? level}) {
+    _hudTimer?.cancel();
+    setState(() => _hud = (icon: icon, text: text, level: level));
+    _hudTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _hud = null);
     });
   }
 
-  // Improved key event handling with specific handling for ESC key
-  bool _handleKeyEvent(KeyEvent event) {
-    if (_isEpisodesVisible) {
-      if (event is KeyDownEvent &&
-          event.logicalKey == LogicalKeyboardKey.escape) {
-        _closeEpisodes();
-        return true;
-      }
-      return false;
+  void _showVolumeHud() {
+    final level = _isMuted ? 0.0 : _volume;
+    _showHud(
+      _isMuted ? AppIcons.mute : AppIcons.volume,
+      _isMuted ? 'Muted' : '${(level * 100).round()}%',
+      level: level,
+    );
+  }
+
+  void _seekWithKeyboard(int seconds) {
+    if (!_isInitialized) return;
+    _seekRelative(seconds);
+    _cancelAndRestartHideTimer();
+    _showHud(seconds < 0 ? AppIcons.seekBack : AppIcons.seekForward,
+        '${seconds.abs()} seconds');
+  }
+
+  void _toggleSubtitles() {
+    final available = widget.subtitles ?? const <SubtitleClass>[];
+    if (available.isEmpty) {
+      _showHud(AppIcons.captions, 'No subtitles');
+      return;
     }
-    // Always handle ESC key for fullscreen exit regardless of lock state
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape &&
-        _isFullScreen) {
-      _toggleFullScreen();
+    final on = _currentSubtitle == null;
+    if (on) {
+      _selectSubtitle(_lastSubtitle ?? available.first);
+    } else {
+      _lastSubtitle = _currentSubtitle;
+      _selectSubtitle(null);
+    }
+    _showHud(AppIcons.captions, on ? 'Subtitles on' : 'Subtitles off');
+  }
+
+  bool _handleShortcut(PlayerShortcut shortcut, int digit) {
+    if (_isEpisodesVisible) {
+      // Other keys navigate the episode list.
+      if (shortcut != PlayerShortcut.back && shortcut != PlayerShortcut.queue) {
+        return false;
+      }
+      _closeEpisodes();
+      return true;
+    }
+    if (_isLocked) {
+      // Leaving fullscreen must always be possible.
+      if (shortcut == PlayerShortcut.back && _isFullScreen) {
+        _toggleFullScreen();
+      } else if (shortcut == PlayerShortcut.lock) {
+        _handleLockToggle();
+      }
       return true;
     }
 
-    if (_isLocked) {
-      // Only handle lock toggle key when locked
-      if (event is KeyDownEvent &&
-          event.logicalKey == LogicalKeyboardKey.keyL) {
+    // With the settings menu open, keys go to its focused item.
+    final inMenu = _isSettingsVisible && !_playerFocusNode.hasPrimaryFocus;
+    switch (shortcut) {
+      case PlayerShortcut.playPause:
+        if (inMenu) return false;
+        _togglePlayPause();
+      case PlayerShortcut.seekBack || PlayerShortcut.seekForward:
+        if (_isSettingsVisible) return false;
+        _seekWithKeyboard(shortcut == PlayerShortcut.seekForward
+            ? _seekSeconds
+            : -_seekSeconds);
+      case PlayerShortcut.volumeUp || PlayerShortcut.volumeDown:
+        if (_isSettingsVisible) return false;
+        _changeVolume(shortcut == PlayerShortcut.volumeUp ? 0.1 : -0.1);
+      case PlayerShortcut.seekPercent:
+        final duration = _controller?.value.duration;
+        if (!_isInitialized || duration == null) break;
+        unawaited(_seekTo(duration * (digit / 10)));
+        _cancelAndRestartHideTimer();
+        _showHud(AppIcons.seekForward, '${digit * 10}%');
+      case PlayerShortcut.mute:
+        _toggleMute();
+      case PlayerShortcut.fullscreen:
+        _toggleFullScreen();
+      case PlayerShortcut.subtitles:
+        _toggleSubtitles();
+      case PlayerShortcut.slower || PlayerShortcut.faster:
+        final speed = stepSpeed(
+          [for (final option in _speedOptions) option['value'] as double],
+          _playbackSpeed,
+          faster: shortcut == PlayerShortcut.faster,
+        );
+        _selectSpeed(speed);
+        _showHud(AppIcons.speed, '$speed×');
+      case PlayerShortcut.previous:
+        if (widget.previousEpisode case final episode?) {
+          _handleEpisodeSelected(episode);
+        }
+      case PlayerShortcut.next:
+        if (widget.nextEpisode case final episode?) {
+          _handleEpisodeSelected(episode);
+        }
+      case PlayerShortcut.queue:
+        if (widget.contentType == 'tv') _toggleEpisodesMenu();
+      case PlayerShortcut.lock:
         _handleLockToggle();
-        return true;
-      }
-      return false;
-    }
-
-    if (event is KeyDownEvent) {
-      switch (event.logicalKey) {
-        case LogicalKeyboardKey.space:
-          _togglePlayPause();
-          return true;
-
-        case LogicalKeyboardKey.arrowLeft:
-          _seekRelative(-_seekSeconds);
-          return true;
-
-        case LogicalKeyboardKey.arrowRight:
-          _seekRelative(_seekSeconds);
-          return true;
-
-        case LogicalKeyboardKey.arrowUp:
-          _changeVolume(0.1);
-          return true;
-
-        case LogicalKeyboardKey.arrowDown:
-          _changeVolume(-0.1);
-          return true;
-
-        case LogicalKeyboardKey.keyF:
+      case PlayerShortcut.back:
+        if (_isSettingsVisible) {
+          _handleSettingsBack();
+        } else if (_isFullScreen) {
           _toggleFullScreen();
-          return true;
-
-        case LogicalKeyboardKey.keyM:
-          _toggleMute();
-          return true;
-
-        case LogicalKeyboardKey.keyL:
-          _handleLockToggle();
-          return true;
-
-        case LogicalKeyboardKey.escape:
-          if (_isSettingsVisible) {
-            _handleSettingsBack();
-            return true;
-          }
-      }
+        } else {
+          return false;
+        }
+      case PlayerShortcut.help:
+        unawaited(showPlayerShortcuts(context));
     }
-
-    return false;
+    return true;
   }
 
   void _toggleSettingsMenu() {
@@ -1342,8 +1392,11 @@ class _ContentPlayerState extends State<ContentPlayer>
   void _togglePlayPause() {
     if (_controller?.value.isInitialized != true) return;
 
+    // The controller's listener updates _isPlaying during play() and pause(),
+    // so flipping it afterwards would undo that.
+    final playing = _controller!.value.isPlaying;
     setState(() {
-      if (_isPlaying) {
+      if (playing) {
         _controller!.pause();
         WakelockPlus.disable();
       } else {
@@ -1351,7 +1404,7 @@ class _ContentPlayerState extends State<ContentPlayer>
         _controller!.play();
         _enableWakelock();
       }
-      _isPlaying = !_isPlaying;
+      _isPlaying = !playing;
       _isCountrollesVisible = true;
       _cancelAndRestartHideTimer();
     });
@@ -1368,6 +1421,8 @@ class _ContentPlayerState extends State<ContentPlayer>
 
   void _handleProgressChangeEnd(double milliseconds) {
     unawaited(_seekTo(Duration(milliseconds: milliseconds.round())));
+    // The slider takes focus, and with it the arrow keys.
+    _playerFocusNode.requestFocus();
     _startHideTimer();
   }
 
@@ -1685,6 +1740,8 @@ class _ContentPlayerState extends State<ContentPlayer>
       onDrag: _handleProgressChanged,
       onDragEnd: _handleProgressChangeEnd,
       onSpeed: _selectSpeed,
+      onSpeedMenuOpened: () => _hideTimer?.cancel(),
+      onSpeedMenuClosed: _startHideTimer,
       onOptions: _toggleSettingsMenu,
       onSubtitles: widget.subtitles?.isNotEmpty == true
           ? () => _showSettingsOptions('subtitles')
@@ -1801,9 +1858,9 @@ class _ContentPlayerState extends State<ContentPlayer>
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: KeyboardListener(
+      body: PlayerKeyboard(
         focusNode: _playerFocusNode,
-        onKeyEvent: _handleKeyEvent,
+        onShortcut: _handleShortcut,
         child: Stack(
           children: [
             Center(
@@ -1923,6 +1980,11 @@ class _ContentPlayerState extends State<ContentPlayer>
                     ),
                   ),
                 )),
+              ),
+            if (_hud case final hud?)
+              Positioned.fill(
+                child:
+                    PlayerHud(icon: hud.icon, text: hud.text, level: hud.level),
               ),
             if (_isEpisodesVisible) _buildEpisodePanel(),
           ],
