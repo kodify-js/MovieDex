@@ -7,8 +7,13 @@ class AppwriteService {
   late final Account account;
   late final TablesDB tablesDB;
   
-  // Replace with your Appwrite endpoint and project ID
-  static const String _endpoint = 'https://cloud.appwrite.io/v1';
+  // Configure with --dart-define (see env.example.json / README).
+  static const String _endpoint = String.fromEnvironment('APPWRITE_ENDPOINT',
+      defaultValue: 'https://cloud.appwrite.io/v1');
+
+  /// False when the build has no Appwrite configuration; all account/sync
+  /// features are then disabled gracefully.
+  static bool get isConfigured => secrets.hasAppwrite;
   static const String _projectId = secrets.projectId;
   static const String _databaseId = secrets.databaseId;
 
@@ -19,8 +24,7 @@ class AppwriteService {
   AppwriteService._internal() {
     client = Client()
       .setEndpoint(_endpoint)
-      .setProject(_projectId)
-      .setSelfSigned();
+      .setProject(_projectId);
     
     account = Account(client);
     tablesDB = TablesDB(client);
@@ -28,6 +32,7 @@ class AppwriteService {
 
   // Check if user is logged in
   Future<bool> isLoggedIn() async {
+    if (!isConfigured) return false;
     try {
       await account.get();
       return true;
@@ -38,6 +43,9 @@ class AppwriteService {
 
   // Get current user
   Future<User> getCurrentUser() async {
+    if (!isConfigured) {
+      throw Exception('Cloud sync is not configured in this build');
+    }
     try {
       return await account.get();
     } catch (e) {
@@ -47,6 +55,9 @@ class AppwriteService {
 
   // Create user session
   Future<Session> createEmailSession(String email, String password) async {
+    if (!isConfigured) {
+      throw Exception('Accounts are not available in this build');
+    }
     try {
       final user =  await account.createEmailPasswordSession(
         email: email,
@@ -64,6 +75,9 @@ class AppwriteService {
     required String password,
     required String name,
   }) async {
+    if (!isConfigured) {
+      throw Exception('Accounts are not available in this build');
+    }
     try {
       return await account.create(
         userId: ID.unique(),

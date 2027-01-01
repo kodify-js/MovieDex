@@ -19,9 +19,10 @@
  */
 
 import 'dart:async';
-import 'dart:convert'; // Add this import for base64Encode
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
+import 'package:moviedex/services/content_store.dart';
+import 'package:moviedex/services/hive_helper.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/class/server_class.dart';
@@ -33,7 +34,8 @@ import 'package:video_player/video_player.dart';
 import 'package:flutter/services.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/components/next_episode_button.dart';
-import 'package:moviedex/services/proxy_service.dart';
+import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/utils/orientation.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zoom_widget/zoom_widget.dart';
 import '../api/class/subtitle_class.dart';
@@ -180,7 +182,7 @@ class _ContentPlayerState extends State<ContentPlayer>
   String _preferredLanguage = 'original';
   String _preferredServer = '';
 
-  late Box? storage;
+  ContentStore? storage;
 
   // Add lock state
   bool _isLocked = false;
@@ -268,15 +270,40 @@ class _ContentPlayerState extends State<ContentPlayer>
   }
 
   Future<void> _initSettings() async {
-    _settingsBox = await Hive.openBox('settings');
+    _settingsBox = await HiveHelper.openBox('settings');
     _defaultQuality = _settingsBox.get('defaultQuality', defaultValue: 'Auto');
     _preferredLanguage =
         _settingsBox.get('preferredLanguage', defaultValue: 'original');
     _preferredServer = _settingsBox.get('preferredServer', defaultValue: '');
     _useCustomProxy = _settingsBox.get('useCustomProxy', defaultValue: false);
-    _autoPlayNext = _settingsBox.get('autoPlayNext', defaultValue: true);
+    _autoPlayNext = SettingsService.instance.isAutoPlayNext;
     _useHardwareDecoding =
         _settingsBox.get('useHardwareDecoding', defaultValue: true);
+    // Start at the user's default speed (applied once the controller is ready).
+    _playbackSpeed = SettingsService.instance.defaultPlaybackSpeed;
+  }
+
+  /// Seconds skipped by double-tap, arrow keys and the skip buttons.
+  int get _seekSeconds => SettingsService.instance.seekDuration;
+
+  IconData _seekIcon({required bool forward}) {
+    switch (_seekSeconds) {
+      case 5:
+        return forward ? Icons.forward_5_rounded : Icons.replay_5_rounded;
+      case 10:
+        return forward ? Icons.forward_10_rounded : Icons.replay_10_rounded;
+      case 30:
+        return forward ? Icons.forward_30_rounded : Icons.replay_30_rounded;
+      default:
+        return forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded;
+    }
+  }
+
+  /// Keeps the screen awake only when enabled in Settings.
+  void _enableWakelock() {
+    if (SettingsService.instance.keepScreenOn) {
+      WakelockPlus.enable();
+    }
   }
 
   void _tryUsePreferredLanguage() {
@@ -299,6 +326,9 @@ class _ContentPlayerState extends State<ContentPlayer>
   }
 
   void _tryUsePreferredSubtitle() {
+    // Subtitles are off by default when disabled in Settings (the user can
+    // still pick a track from the player menu).
+    if (!SettingsService.instance.subtitlesEnabled) return;
     if (widget.subtitles != null && widget.subtitles!.isNotEmpty) {
       final preferredSubtitleLanguage =
           _settingsBox.get('preferredSubtitleLanguage', defaultValue: null);
@@ -324,9 +354,12 @@ class _ContentPlayerState extends State<ContentPlayer>
     // Store the current URL for possible reinitialization
     _currentPlaybackUrl = url;
     try {
+      final base = widget.streams.isNotEmpty ? widget.streams.first.baseUrl : null;
       final Map<String, String> headers = {
-        "origin": widget.streams.first.baseUrl ?? "",
-        "referer": "${widget.streams.first.baseUrl}/" ?? "",
+        if (base != null && base.isNotEmpty) ...{
+          "origin": base.endsWith('/') ? base.substring(0, base.length - 1) : base,
+          "referer": base.endsWith('/') ? base : '$base/',
+        },
       };
       // Normal initialization without proxy
       _controller = VideoPlayerController.networkUrl(
@@ -548,7 +581,7 @@ class _ContentPlayerState extends State<ContentPlayer>
       }
     });
 
-    WakelockPlus.enable();
+    _enableWakelock();
     _initStorage();
     _initSettings().then((_) => initPlayer());
 
@@ -632,7 +665,9 @@ class _ContentPlayerState extends State<ContentPlayer>
     _controller?.addListener(_onVideoProgress);
 
     // Initialize subtitles if available
-    if (widget.subtitles != null && widget.subtitles!.isNotEmpty) {
+    if (SettingsService.instance.subtitlesEnabled &&
+        widget.subtitles != null &&
+        widget.subtitles!.isNotEmpty) {
       _currentSubtitle = widget.subtitles!.first;
       _loadSubtitles();
     }
@@ -650,15 +685,16 @@ class _ContentPlayerState extends State<ContentPlayer>
 
   Future<void> _initStorage() async {
     try {
-      storage = await Hive.openBox(widget.data.title);
-      if (!storage!.isOpen) return;
+      storage = await ContentStore.open(
+          id: widget.data.id,
+          type: widget.data.type,
+          legacyTitle: widget.data.title);
+      final store = storage;
+      if (store == null || !mounted) return;
 
       // Initialize episode info if not set
-      if (!storage!.containsKey("season")) {
-        await storage?.put("season", "S${widget.currentEpisode ?? 1}");
-      }
-      if (!storage!.containsKey("episode")) {
-        await storage?.put("episode", "E${widget.currentEpisode ?? 1}");
+      if (!store.containsKey("episode")) {
+        await store.put("episode", "E${widget.currentEpisode ?? 1}");
       }
     } catch (e) {
       debugPrint('Error initializing storage: $e');
@@ -718,11 +754,7 @@ class _ContentPlayerState extends State<ContentPlayer>
           debugPrint('Error exiting fullscreen on dispose: $error');
         });
       } else {
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.manual,
-          overlays: SystemUiOverlay.values,
-        );
-        SystemChrome.setPreferredOrientations([]);
+        restoreUiAfterPlayer();
       }
     }
 
@@ -746,7 +778,7 @@ class _ContentPlayerState extends State<ContentPlayer>
       }
 
       // Re-enable wakelock that might have been disabled in inactive state
-      WakelockPlus.enable();
+      _enableWakelock();
 
       // Re-request focus for keyboard events
       _playerFocusNode.requestFocus();
@@ -936,11 +968,11 @@ class _ContentPlayerState extends State<ContentPlayer>
           return true;
 
         case LogicalKeyboardKey.arrowLeft:
-          _seekRelative(-10);
+          _seekRelative(-_seekSeconds);
           return true;
 
         case LogicalKeyboardKey.arrowRight:
-          _seekRelative(10);
+          _seekRelative(_seekSeconds);
           return true;
 
         case LogicalKeyboardKey.arrowUp:
@@ -1146,8 +1178,8 @@ class _ContentPlayerState extends State<ContentPlayer>
       _isShowingSeekIndicator = true;
       _isCountrollesVisible = false;
 
-      // Always seek by 10 seconds
-      const int seekAmount = 10;
+      // Seek by the duration chosen in Settings
+      final int seekAmount = _seekSeconds;
 
       if (tapPosition < screenWidth * 0.5) {
         // Left side - Rewind
@@ -1212,7 +1244,7 @@ class _ContentPlayerState extends State<ContentPlayer>
         WakelockPlus.disable();
       } else {
         _controller!.play();
-        WakelockPlus.enable();
+        _enableWakelock();
       }
       _isPlaying = !_isPlaying;
       _isCountrollesVisible = true;
@@ -1590,13 +1622,13 @@ class _ContentPlayerState extends State<ContentPlayer>
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        _buildControlButton(
-            Icons.replay_10_rounded, () => _seekRelative(-10), false),
+        _buildControlButton(_seekIcon(forward: false),
+            () => _seekRelative(-_seekSeconds), false),
         const SizedBox(width: 32),
         _buildPlayPauseButton(),
         const SizedBox(width: 32),
-        _buildControlButton(
-            Icons.forward_10_rounded, () => _seekRelative(10), true),
+        _buildControlButton(_seekIcon(forward: true),
+            () => _seekRelative(_seekSeconds), true),
       ],
     );
   }
@@ -2203,7 +2235,9 @@ class _ContentPlayerState extends State<ContentPlayer>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.7),
+                      color: SettingsService.instance.subtitleBackground
+                          ? Colors.black.withValues(alpha: 0.7)
+                          : Colors.transparent,
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Directionality(
@@ -2212,12 +2246,12 @@ class _ContentPlayerState extends State<ContentPlayer>
                           : TextDirection.ltr,
                       child: Text(
                         _currentSubtitleText!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
-                          fontSize: 16,
+                          fontSize: SettingsService.instance.subtitleFontSize,
                           fontFamily:
                               'Arial', // Use a font that supports Arabic well
-                          shadows: [
+                          shadows: const [
                             Shadow(
                               blurRadius: 4.0,
                               color: Colors.black,
@@ -2244,7 +2278,8 @@ class _ContentPlayerState extends State<ContentPlayer>
           child: AnimatedOpacity(
             opacity: _showRewindIndicator ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 200),
-            child: _buildSeekIndicator(Icons.replay_10, "-10s", false),
+            child: _buildSeekIndicator(
+                _seekIcon(forward: false), "-${_seekSeconds}s", false),
           ),
         ),
         SizedBox(width: MediaQuery.of(context).size.width * 0.2),
@@ -2252,7 +2287,8 @@ class _ContentPlayerState extends State<ContentPlayer>
           child: AnimatedOpacity(
             opacity: _showForwardIndicator ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 200),
-            child: _buildSeekIndicator(Icons.forward_10, "+10s", true),
+            child: _buildSeekIndicator(
+                _seekIcon(forward: true), "+${_seekSeconds}s", true),
           ),
         ),
       ],
@@ -2276,8 +2312,8 @@ class _ContentPlayerState extends State<ContentPlayer>
             ),
             const SizedBox(height: 10),
             Text(
-              // Display shows the cumulative taps * 10s for this sequence
-              '${(_consecutiveTaps * 10).toString()}s',
+              // Display shows the cumulative taps * seek duration
+              '${isForward ? '+' : '-'}${_consecutiveTaps * _seekSeconds}s',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 20,

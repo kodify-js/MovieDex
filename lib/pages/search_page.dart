@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_debouncer/flutter_debouncer.dart';
+import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
 import 'package:moviedex/api/api.dart';
 import 'package:moviedex/api/class/content_class.dart';
-import 'package:moviedex/utils/utils.dart';
 import 'package:moviedex/pages/info_page.dart';
-import 'package:moviedex/components/cached_poster.dart';
-import 'package:shimmer/shimmer.dart';
-import 'package:flutter/services.dart';
+import 'package:moviedex/utils/responsive.dart';
 import 'package:moviedex/utils/ui_constants.dart';
+import 'package:moviedex/utils/utils.dart';
+import 'package:moviedex/widgets/motion.dart';
+import 'package:moviedex/widgets/poster_card.dart';
+import 'package:moviedex/widgets/skeletons.dart';
 
 class SearchPage extends StatefulWidget {
   const SearchPage({super.key});
@@ -16,32 +19,33 @@ class SearchPage extends StatefulWidget {
   State<SearchPage> createState() => _SearchPageState();
 }
 
-class _SearchPageState extends State<SearchPage>
-    with SingleTickerProviderStateMixin {
-  Api api = Api();
+class _SearchPageState extends State<SearchPage> {
+  final Api api = Api();
   bool isSearching = false;
   bool isSearched = false;
   String searchQuery = '';
-  TextEditingController textEditingController = TextEditingController();
+  final TextEditingController textEditingController = TextEditingController();
   final Debouncer _debouncer = Debouncer();
-  bool _isLoading = false;
-  String _errorMessage = '';
-  late AnimationController _fadeController;
   final _scrollController = ScrollController();
-  final _focusNode = FocusNode(); // Add focus node to control keyboard focus
+  final _focusNode = FocusNode();
+
+  /// Cached futures so rebuilds (focus changes, typing, resizes) don't
+  /// refetch.
+  late Future<List<Contentclass>> _popularFuture;
+  Future<List<Contentclass>>? _searchFuture;
+  String _searchFutureQuery = '';
+
+  static const _background = Color(0xFF141414);
 
   void _handleTextFieldChange(String value) {
-    const duration = Duration(milliseconds: 500);
     _debouncer.debounce(
-      duration: duration,
+      duration: const Duration(milliseconds: 500),
       onDebounce: () {
-        if (mounted) {
-          // Check mounted state before updating
-          setState(() {
-            searchQuery = value;
-            isSearched = true;
-          });
-        }
+        if (!mounted) return;
+        setState(() {
+          searchQuery = value;
+          isSearched = true;
+        });
       },
     );
   }
@@ -49,115 +53,129 @@ class _SearchPageState extends State<SearchPage>
   @override
   void initState() {
     super.initState();
-    _fadeController = AnimationController(
-      duration: const Duration(milliseconds: 300),
-      vsync: this,
-    );
-    _fadeController.forward();
+    _popularFuture = _fetchPopular();
 
-    // Add focus node listener to handle focus changes properly
     _focusNode.addListener(() {
-      if (mounted) {
-        setState(() {
-          isSearching = _focusNode.hasFocus;
-        });
-      }
+      if (mounted) setState(() => isSearching = _focusNode.hasFocus);
     });
 
     textEditingController.addListener(() {
-      if (textEditingController.text.isNotEmpty) {
-        if (textEditingController.text.toString() != searchQuery) {
-          _handleTextFieldChange(textEditingController.text);
-        }
-      } else {
-        if (mounted) {
-          setState(() {
-            isSearched = false;
-            searchQuery = '';
-          });
-        }
+      final text = textEditingController.text;
+      if (text.isNotEmpty) {
+        if (text != searchQuery) _handleTextFieldChange(text);
+      } else if (mounted) {
+        setState(() {
+          isSearched = false;
+          searchQuery = '';
+        });
       }
     });
   }
 
   @override
   void dispose() {
-    _fadeController.dispose();
+    _debouncer.cancel();
     textEditingController.dispose();
     _scrollController.dispose();
-    _focusNode.dispose(); // Clean up focus node
+    _focusNode.dispose();
     super.dispose();
   }
 
+  Future<List<Contentclass>> _fetchPopular() => api.getPopular(
+        type: 'movie',
+        imageSize: ImageSize.w342,
+        language: 'en',
+      );
+
+  Future<List<Contentclass>> _searchFor(String query) {
+    if (_searchFuture == null || _searchFutureQuery != query) {
+      _searchFutureQuery = query;
+      _searchFuture = api
+          .search(query: query)
+          .then((value) => List<Contentclass>.from(value as List));
+    }
+    return _searchFuture!;
+  }
+
+  void _retry() {
+    setState(() {
+      if (isSearched && searchQuery.isNotEmpty) {
+        _searchFuture = null;
+      } else {
+        _popularFuture = _fetchPopular();
+      }
+    });
+  }
+
+  bool get _showingResults => isSearched && searchQuery.isNotEmpty;
+
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    final isMobile = size.width < 600;
-    final crossAxisCount = isMobile ? 2 : (size.width ~/ 180).clamp(3, 6);
-
     return Theme(
-      data: Theme.of(context).copyWith(
-        scaffoldBackgroundColor: const Color(0xFF141414),
-      ),
+      data: Theme.of(context).copyWith(scaffoldBackgroundColor: _background),
       child: Scaffold(
-        body: FadeTransition(
-          opacity: _fadeController,
-          child: Column(
-            children: [
-              _buildAppBar(),
-              Expanded(
-                child: CustomScrollView(
-                  controller: _scrollController,
-                  physics: const BouncingScrollPhysics(),
-                  slivers: [
-                    _buildHeaderSection(),
-                    _buildContent(isMobile, crossAxisCount),
-                  ],
-                ),
+        body: Column(
+          children: [
+            _buildAppBar(),
+            Expanded(
+              child: CustomScrollView(
+                controller: _scrollController,
+                physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics()),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  _buildHeaderSection(),
+                  _buildContent(),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildAppBar() {
+    final pad = Responsive.pagePadding(context);
+    final padding = MediaQuery.paddingOf(context);
     return Container(
-      color: const Color(0xFF141414),
+      color: _background,
       padding: EdgeInsets.only(
-        top: MediaQuery.of(context).padding.top + 8,
-        left: 16,
-        right: 16,
-        bottom: 12, // Added more bottom padding
+        top: padding.top + 8,
+        left: (pad - 8).clamp(4.0, 64.0) + padding.left,
+        right: pad + padding.right,
+        bottom: 12,
       ),
-      child: Row(
-        children: [
-          // Always visible back button to return to previous page
-          IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            splashRadius: 20,
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-          const SizedBox(width: 8),
-          // Expanded search field
-          Expanded(child: _buildSearchField()),
-        ],
+      child: MaxWidthBox(
+        maxWidth: Responsive.maxContentWidth,
+        child: Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              tooltip: 'Back',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: _buildSearchField()),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildSearchField() {
-    // Use AnimatedContainer for smooth transitions when focused/unfocused
+    final duration = Motion.of(context, Motion.medium);
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 300),
+      duration: duration,
+      curve: Motion.emphasized,
       height: UIConstants.searchBarHeight,
       decoration: BoxDecoration(
         color: isSearching ? Colors.grey[800] : Colors.grey[900],
         borderRadius: BorderRadius.circular(isSearching ? 16 : 24),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.2),
+            color: Colors.black.withValues(alpha: 0.2),
             blurRadius: isSearching ? 12 : 5,
             offset: const Offset(0, 3),
           )
@@ -165,16 +183,15 @@ class _SearchPageState extends State<SearchPage>
       ),
       child: TextField(
         controller: textEditingController,
-        focusNode: _focusNode, // Use the focus node
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 16,
-        ),
+        focusNode: _focusNode,
+        autofocus: Responsive.hasPointer,
+        textInputAction: TextInputAction.search,
+        style: const TextStyle(color: Colors.white, fontSize: 16),
         decoration: InputDecoration(
           hintText: 'Search movies and shows...',
           hintStyle: TextStyle(color: Colors.grey[400]),
           prefixIcon: AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
+            duration: duration,
             padding: EdgeInsets.only(
               left: isSearching ? 12 : 16,
               right: isSearching ? 8 : 12,
@@ -189,7 +206,7 @@ class _SearchPageState extends State<SearchPage>
           suffixIcon: textEditingController.text.isNotEmpty
               ? IconButton(
                   icon: const Icon(Icons.clear, color: Colors.grey),
-                  splashRadius: 20,
+                  tooltip: 'Clear',
                   onPressed: () {
                     textEditingController.clear();
                     setState(() {
@@ -203,47 +220,49 @@ class _SearchPageState extends State<SearchPage>
           contentPadding:
               const EdgeInsets.symmetric(vertical: 15, horizontal: 16),
         ),
-        onChanged: (value) {
-          // This ensures the clear button appears immediately when typing starts
-          setState(() {
-            // Just trigger a rebuild to show/hide the clear button
-          });
-        },
+        // Rebuild so the clear button appears immediately.
+        onChanged: (_) => setState(() {}),
       ),
     );
   }
 
   Widget _buildHeaderSection() {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding:
-            const EdgeInsets.only(left: 20, top: 24, right: 20, bottom: 16),
+    return SliverMaxWidth(
+      maxWidth: Responsive.maxPageWidth,
+      top: 16,
+      bottom: 16,
+      sliver: SliverToBoxAdapter(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
+              duration: Motion.of(context, Motion.medium),
+              switchInCurve: Motion.enter,
+              switchOutCurve: Motion.exit,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.centerLeft,
+                children: [...previous, if (current != null) current],
+              ),
               child: Text(
-                isSearched && searchQuery.isNotEmpty
+                _showingResults
                     ? 'Results for "$searchQuery"'
-                    : "Trending Movies",
+                    : 'Trending Movies',
                 key: ValueKey(searchQuery),
-                style: const TextStyle(
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
                   color: Colors.white,
-                  fontSize: 24,
+                  fontSize: Responsive.sectionTitleSize(context),
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-            if (!isSearched || searchQuery.isEmpty)
+            if (!_showingResults)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  "Discover popular movies from around the world",
-                  style: TextStyle(
-                    color: Colors.grey[400],
-                    fontSize: 14,
-                  ),
+                  'Discover popular movies from around the world',
+                  style: TextStyle(color: Colors.grey[400], fontSize: 14),
                 ),
               ),
           ],
@@ -252,305 +271,157 @@ class _SearchPageState extends State<SearchPage>
     );
   }
 
-  Widget _buildContent(bool isMobile, int crossAxisCount) {
-    if (_isLoading) {
-      return SliverPadding(
-        padding: const EdgeInsets.all(20),
-        sliver: _buildLoadingGrid(isMobile, crossAxisCount),
-      );
-    }
-
-    if (_errorMessage.isNotEmpty) {
-      return SliverFillRemaining(
-        child: _buildErrorWidget(),
-      );
-    }
-
-    return SliverPadding(
-      padding: const EdgeInsets.all(20),
-      sliver: isSearched && searchQuery.isNotEmpty
-          ? _buildSearchResults(isMobile, crossAxisCount)
-          : _buildPopularContent(isMobile, crossAxisCount),
-    );
-  }
-
-  Widget _buildLoadingGrid(bool isMobile, int crossAxisCount) {
-    return SliverGrid(
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        mainAxisSpacing: 20,
-        crossAxisSpacing: 20,
-        childAspectRatio: 0.65, // Slightly taller cards look more modern
-      ),
-      delegate: SliverChildBuilderDelegate(
-        (context, index) => _buildShimmerItem(isMobile),
-        childCount: 10,
-      ),
-    );
-  }
-
-  Widget _buildShimmerItem(bool isMobile) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            blurRadius: 10,
-            offset: const Offset(0, 5),
-          ),
-        ],
-      ),
-      child: Shimmer.fromColors(
-        baseColor: Colors.grey[900]!,
-        highlightColor: Colors.grey[800]!,
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildErrorWidget() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.error_outline, size: 64, color: Colors.redAccent),
-          const SizedBox(height: 16),
-          Text(
-            _errorMessage,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 18, color: Colors.white70),
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton.icon(
-            onPressed: () {
-              setState(() {
-                _errorMessage = '';
-                _isLoading = true;
-              });
-              // Retry logic here
-            },
-            icon: const Icon(Icons.refresh),
-            label: const Text('Retry'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchResults(bool isMobile, int crossAxisCount) {
-    return FutureBuilder(
-      future: api.search(query: searchQuery),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return _buildLoadingGrid(isMobile, crossAxisCount);
-        }
-
-        if (snapshot.hasError) {
-          return SliverFillRemaining(
-            child: _buildErrorWidget(),
-          );
-        }
-
-        final data = snapshot.data!;
-        if (data.isEmpty) {
-          return SliverFillRemaining(
-            child: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.search_off, size: 64, color: Colors.grey),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No results found for "$searchQuery"',
-                    style: const TextStyle(fontSize: 18, color: Colors.white70),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Try different keywords or check spelling',
-                    style: TextStyle(fontSize: 14, color: Colors.grey),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        return _buildContentGrid(data, isMobile, crossAxisCount);
-      },
-    );
-  }
-
-  Widget _buildPopularContent(bool isMobile, int crossAxisCount) {
+  Widget _buildContent() {
+    final future = _showingResults ? _searchFor(searchQuery) : _popularFuture;
     return FutureBuilder<List<Contentclass>>(
-      future: api.getPopular(
-        type: "movie",
-        imageSize: ImageSize.w342,
-        language: "en",
-      ),
+      key: ValueKey(_showingResults ? 'search:$searchQuery' : 'popular'),
+      future: future,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return _buildLoadingGrid(isMobile, crossAxisCount);
-        }
-
-        if (snapshot.hasError) {
-          return SliverFillRemaining(
-            child: _buildErrorWidget(),
+          return const SliverMaxWidth(
+            bottom: 24,
+            sliver: SliverPosterGridSkeleton(),
           );
         }
-
-        final data = snapshot.data!;
-        return _buildContentGrid(data, isMobile, crossAxisCount);
+        if (snapshot.hasError) {
+          return SliverFillRemaining(
+            hasScrollBody: false,
+            child: _buildErrorWidget(snapshot.error.toString()),
+          );
+        }
+        final data = snapshot.data ?? const <Contentclass>[];
+        if (data.isEmpty && _showingResults) {
+          return SliverFillRemaining(
+            hasScrollBody: false,
+            child: _buildEmpty(),
+          );
+        }
+        return SliverMaxWidth(
+          bottom: 24,
+          sliver: _buildContentGrid(data),
+        );
       },
     );
   }
 
-  Widget _buildContentGrid(
-      List<Contentclass> data, bool isMobile, int crossAxisCount) {
-    return SliverGrid(
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        mainAxisSpacing: 20,
-        crossAxisSpacing: 20,
-        childAspectRatio: 0.65, // Taller cards for better visibility
-      ),
-      delegate: SliverChildBuilderDelegate(
-        (context, index) => _buildContentItem(data[index], isMobile),
-        childCount: data.length,
-      ),
-    );
-  }
-
-  Widget _buildContentItem(Contentclass content, bool isMobile) {
-    return Hero(
-      tag: 'content_${content.id}',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => Infopage(
-                  id: content.id,
-                  title: content.title,
-                  type: content.type,
-                ),
+  Widget _buildEmpty() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: FadeInUp(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.search_off, size: 64, color: Colors.grey),
+              const SizedBox(height: 16),
+              Text(
+                'No results found for "$searchQuery"',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 18, color: Colors.white70),
               ),
-            );
-          },
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.3),
-                  blurRadius: 12,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  CachedPoster(
-                    imageUrl: content.poster,
-                    fit: BoxFit.cover,
-                  ),
-                  _buildContentOverlay(content),
-                ],
+              const SizedBox(height: 8),
+              const Text(
+                'Try different keywords or check spelling',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: Colors.grey),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildContentOverlay(Contentclass content) {
-    return Positioned(
-      bottom: 0,
-      left: 0,
-      right: 0,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.vertical(
-            bottom: Radius.circular(16),
-          ),
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.transparent,
-              Colors.black.withOpacity(0.8),
-              Colors.black,
             ],
-            stops: const [0.0, 0.7, 1.0],
           ),
         ),
-        padding: const EdgeInsets.all(16),
+      ),
+    );
+  }
+
+  Widget _buildErrorWidget(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            const Icon(Icons.error_outline, size: 64, color: Colors.redAccent),
+            const SizedBox(height: 16),
             Text(
-              content.title,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                shadows: [
-                  Shadow(
-                    color: Colors.black,
-                    offset: Offset(0, 1),
-                    blurRadius: 3,
-                  ),
-                ],
-              ),
-              maxLines: 2,
+              message,
+              textAlign: TextAlign.center,
+              maxLines: 4,
               overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, color: Colors.white70),
             ),
-            const SizedBox(height: 6),
-            if (content.rating != null)
-              Row(
-                children: [
-                  const Icon(
-                    Icons.star_rounded,
-                    color: Colors.amber,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    content.rating!.toStringAsFixed(1),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
+            const SizedBox(height: 24),
+            ElevatedButton.icon(
+              onPressed: _retry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildContentGrid(List<Contentclass> data) {
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final extent = Responsive.gridMaxExtent(context);
+        final columns =
+            (constraints.crossAxisExtent / extent).ceil().clamp(1, 12);
+        return AnimationLimiter(
+          key: ValueKey('grid:$_searchFutureQuery:$_showingResults'),
+          child: SliverGrid(
+            gridDelegate: Responsive.posterGridDelegate(context),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => StaggeredEntrance(
+                index: index,
+                columnCount: columns,
+                child: _buildContentItem(data[index], index),
+              ),
+              childCount: data.length,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildContentItem(Contentclass content, int index) {
+    // Movies and shows can share TMDB ids: include type + index.
+    final heroTag = 'search-${content.type}-${content.id}-$index';
+    final rating = content.rating;
+    return PosterCard(
+      imageUrl: content.poster,
+      heroTag: heroTag,
+      radius: 16,
+      width: Responsive.gridMaxExtent(context),
+      title: content.title,
+      subtitle: rating != null && rating > 0
+          ? '★ ${rating.toStringAsFixed(1)}'
+          : null,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        FocusScope.of(context).unfocus();
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => Infopage(
+              id: content.id,
+              title: content.title,
+              type: content.type,
+              posterUrl: content.poster,
+              heroTag: heroTag,
+            ),
+          ),
+        );
+      },
     );
   }
 }

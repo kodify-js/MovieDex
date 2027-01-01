@@ -52,6 +52,11 @@ class Api {
       throw 'No internet connection. Please check your network settings and try again.';
     }
 
+    if (!hasApiKey) {
+      throw 'No TMDB API key configured. Build the app with '
+          '--dart-define=TMDB_API_KEY=<your key> (see README).';
+    }
+
     // Ensure URL has API key
     final String urlWithApiKey =
         url.contains('?') ? '$url&api_key=$apiKey' : '$url?api_key=$apiKey';

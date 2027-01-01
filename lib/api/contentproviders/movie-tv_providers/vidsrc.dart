@@ -1,17 +1,3 @@
-/**
- * VidSrc Stream Provider
- * 
- * Handles video stream extraction from VidSrc:
- * - Stream URL extraction
- * - Quality parsing
- * - M3U8 playlist handling
- * - Error management
- * 
- * Part of MovieDex - MIT Licensed
- * Copyright (c) 2024 MovieDex Contributors
- */
-
-import 'dart:convert';
 
 import 'package:html/parser.dart';
 import 'package:http/http.dart' as http;

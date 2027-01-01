@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/class/content_class.dart';
-import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/models/downloads_manager.dart';
+import 'package:moviedex/pages/local_player_page.dart';
+import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/services/m3u8_downloader_service.dart';
 import 'package:moviedex/utils/format_utils.dart';
+import 'package:moviedex/utils/utils.dart';
 
-class DownloadButtonWidget extends StatefulWidget {
+/// Large download button used on the desktop/tablet info page layout.
+class DownloadButtonWidget extends StatelessWidget {
   final Contentclass data;
-  final Function() onDownloadStarted;
+  final Future<void> Function() onDownloadStarted;
   final bool isLoadingStream;
 
   const DownloadButtonWidget({
@@ -17,288 +20,228 @@ class DownloadButtonWidget extends StatefulWidget {
     required this.isLoadingStream,
   });
 
+  bool get _isTv => data.type == ContentType.tv.value;
+
   @override
-  State<DownloadButtonWidget> createState() => _DownloadButtonWidgetState();
-}
-
-class _DownloadButtonWidgetState extends State<DownloadButtonWidget> {
-  final _downloadProvider = DownloadsProvider.instance;
-  final _downloader = M3U8DownloaderService();
-
-  bool _isDownloaded() {
-    return DownloadsManager.instance.hasDownload(widget.data.id);
-  }
-
-  Widget _buildCompleteButton() {
-    return SizedBox(
-      width: double.infinity,
-      child: TextButton(
-        onPressed: null,
-        style: ButtonStyle(
-            backgroundColor:
-                WidgetStateProperty.all(Theme.of(context).colorScheme.primary),
-            padding: WidgetStateProperty.all(
-                const EdgeInsets.symmetric(vertical: 12)),
-            shape: WidgetStateProperty.all(RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(5)))),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.check, color: Colors.white),
-            SizedBox(width: 8),
-            Text("Downloaded",
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold)),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(
+          [DownloadsProvider.instance, DownloadsManager.instance]),
+      builder: (context, _) {
+        final progress = DownloadsProvider.instance.getDownloadProgress(data.id);
+        final Widget child;
+        if (progress != null) {
+          child = _ProgressButton(progress: progress);
+        } else if (!_isTv && DownloadsManager.instance.hasDownload(data.id)) {
+          child = _filled(
+            context,
+            key: const ValueKey('downloaded'),
+            icon: Icons.play_circle_outline,
+            label: 'Play download',
+            color: Theme.of(context).colorScheme.primary,
+            onPressed: () {
+              final item = DownloadsManager.instance.getDownload(data.id);
+              if (item != null) {
+                openDownloadedFile(context,
+                    path: item.filePath, title: data.title);
+              }
+            },
+          );
+        } else {
+          child = _filled(
+            context,
+            key: const ValueKey('initial'),
+            icon: Icons.download,
+            label: _isTv ? 'Download episodes' : 'Download',
+            loading: isLoadingStream,
+            onPressed: isLoadingStream ? null : () => onDownloadStarted(),
+          );
+        }
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          child: child,
+        );
+      },
     );
   }
 
-  Widget _buildProgressButton(DownloadProgress progress) {
-    const buttonHeight = 64.0;
-
-    // Show initial button if cancelled or error
-    if (progress.status == 'cancelled' || progress.status == 'error') {
-      return _buildInitialButton();
-    }
-
-    // Show completed button if done
-    if (progress.status == 'completed') {
-      return _buildCompleteButton();
-    }
-
+  Widget _filled(
+    BuildContext context, {
+    required Key key,
+    required IconData icon,
+    required String label,
+    VoidCallback? onPressed,
+    Color? color,
+    bool loading = false,
+  }) {
     return SizedBox(
-      width: double.infinity,
-      height: buttonHeight,
-      child: TextButton(
-        onPressed: () {
-          if (progress.isPaused) {
-            _handleResume();
-          } else if (progress.status == 'downloading') {
-            _showCancelDialog();
-          }
-        },
-        style: ButtonStyle(
-          backgroundColor: WidgetStateProperty.all(Colors.grey[800]),
-          padding: WidgetStateProperty.all(EdgeInsets.zero),
-          shape: WidgetStateProperty.all(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))),
-          minimumSize:
-              WidgetStateProperty.all(const Size.fromHeight(buttonHeight)),
-        ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (progress.status != 'error')
-              Positioned.fill(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: FractionallySizedBox(
-                      widthFactor: progress.progress,
-                      heightFactor: 1.0,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withOpacity(0.3),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          progress.isPaused
-                              ? 'Resume Download'
-                              : "Downloading ${FormatUtils.formatProgress(progress.progress)}",
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold),
-                        ),
-                        if (!progress.isPaused &&
-                            progress.status == 'downloading')
-                          Text(
-                            '${FormatUtils.formatDownloadSpeed(progress.speed ?? progress.lastSpeed)} • '
-                            '${FormatUtils.formatTimeLeft(progress.timeRemaining ?? progress.lastTimeRemaining)}',
-                            style: TextStyle(
-                              color: Colors.grey[300],
-                              fontSize: 12,
-                            ),
-                          )
-                      ],
-                    ),
-                  ),
-                  if (progress.status == 'downloading' || progress.isPaused)
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            progress.isPaused ? Icons.play_arrow : Icons.pause,
-                            color: Colors.white,
-                          ),
-                          onPressed: () {
-                            if (progress.isPaused) {
-                              _handleResume();
-                            } else {
-                              M3U8DownloaderService().pauseDownload();
-                            }
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, color: Colors.white),
-                          onPressed: _showCancelDialog,
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInitialButton() {
-    return SizedBox(
+      key: key,
       width: double.infinity,
       child: TextButton(
-        onPressed: widget.isLoadingStream
-            ? null
-            : () async {
-                try {
-                  // Update UI immediately to show preparing state
-                  _downloadProvider.updateProgress(
-                    widget.data.id,
-                    0.0,
-                    'preparing',
-                    widget.data.title,
-                    widget.data.poster,
-                    'Auto',
-                  );
-
-                  // Start download
-                  await widget.onDownloadStarted();
-                } catch (e) {
-                  // Clear progress on error
-                  _downloadProvider.removeDownload(widget.data.id);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Download error: $e')),
-                    );
-                  }
-                }
-              },
-        style: ButtonStyle(
-            backgroundColor: WidgetStateProperty.all(Colors.grey[800]),
-            padding: WidgetStateProperty.all(
-                const EdgeInsets.symmetric(vertical: 12)),
-            shape: WidgetStateProperty.all(RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(5)))),
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          backgroundColor: color ?? Colors.grey[800],
+          disabledBackgroundColor: Colors.grey[850],
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          minimumSize: const Size(0, 48),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            if (widget.isLoadingStream)
+            if (loading)
               const SizedBox(
                 width: 16,
                 height: 16,
                 child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                ),
+                    strokeWidth: 2, color: Colors.white),
               )
             else
-              const Icon(Icons.download, color: Colors.white),
+              Icon(icon, color: Colors.white),
             const SizedBox(width: 8),
-            const Text(
-              "Download",
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         ),
       ),
     );
   }
+}
 
-  void _showCancelDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Cancel Download?'),
-        content: const Text(
-            'This will stop the current download. You can start it again later.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('No'),
+class _ProgressButton extends StatelessWidget {
+  final DownloadProgress progress;
+  const _ProgressButton({required this.progress});
+
+  @override
+  Widget build(BuildContext context) {
+    final downloader = M3U8DownloaderService();
+    final paused = progress.isPaused || progress.isFailed;
+    final title = progress.isFailed
+        ? 'Download failed'
+        : progress.isQueued
+            ? 'Queued'
+            : paused
+                ? 'Paused ${FormatUtils.formatProgress(progress.progress)}'
+                : progress.status == DownloadStatus.merging
+                    ? 'Finishing…'
+                    : 'Downloading ${FormatUtils.formatProgress(progress.progress)}';
+
+    return Container(
+      key: const ValueKey('progress'),
+      height: 64,
+      decoration: BoxDecoration(
+        color: Colors.grey[800],
+        borderRadius: BorderRadius.circular(8),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: progress.progress),
+              duration: const Duration(milliseconds: 400),
+              builder: (_, value, __) => FractionallySizedBox(
+                alignment: Alignment.centerLeft,
+                widthFactor: value.clamp(0.0, 1.0),
+                child: ColoredBox(
+                  color: (progress.isFailed
+                          ? Colors.redAccent
+                          : Theme.of(context).colorScheme.primary)
+                      .withValues(alpha: 0.3),
+                ),
+              ),
+            ),
           ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              M3U8DownloaderService().cancelDownload();
-            },
-            child: const Text('Yes', style: TextStyle(color: Colors.red)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        progress.isEpisode
+                            ? '$title • ${progress.displayTitle.replaceFirst(progress.title, '').trim()}'
+                            : title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold),
+                      ),
+                      if (progress.isActive &&
+                          progress.status == DownloadStatus.downloading)
+                        Text(
+                          '${FormatUtils.formatDownloadSpeed(progress.speed)} • '
+                          '${FormatUtils.formatTimeLeft(progress.timeRemaining)}',
+                          style:
+                              TextStyle(color: Colors.grey[300], fontSize: 12),
+                        )
+                      else if (progress.isFailed && progress.error != null)
+                        Text(
+                          progress.error!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(color: Colors.grey[300], fontSize: 12),
+                        ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: paused ? 'Resume' : 'Pause',
+                  icon: Icon(paused ? Icons.play_arrow : Icons.pause,
+                      color: Colors.white),
+                  onPressed: () => paused
+                      ? downloader.resumeDownload(progress.key)
+                      : downloader.pauseDownload(progress.key),
+                ),
+                IconButton(
+                  tooltip: 'Cancel',
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  onPressed: () => _confirmCancel(context, progress.key),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
-
-  void _handleResume() async {
-    try {
-      await M3U8DownloaderService().resumeDownload();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Resume error: $e')),
-        );
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        _downloadProvider,
-        _downloadProvider.getDownloadProgressNotifier(widget.data.id),
-      ]),
-      builder: (context, _) {
-        final downloadProgress =
-            _downloadProvider.getDownloadProgress(widget.data.id);
-
-        // Show completed state if downloaded
-        if (_isDownloaded()) {
-          return _buildCompleteButton();
-        }
-
-        // Show progress if download is active
-        if (downloadProgress != null) {
-          return _buildProgressButton(downloadProgress);
-        }
-
-        return _buildInitialButton();
-      },
-    );
-  }
 }
+
+Future<void> _confirmCancel(BuildContext context, String key) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Cancel download?'),
+      content: const Text('The partially downloaded data will be deleted.'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('No')),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Yes', style: TextStyle(color: Colors.red)),
+        ),
+      ],
+    ),
+  );
+  if (ok == true) await M3U8DownloaderService().cancelDownload(key);
+}
+
+/// Exposed for [DownloadIconWidget].
+Future<void> confirmCancelDownload(BuildContext context, String key) =>
+    _confirmCancel(context, key);

@@ -16,8 +16,6 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:moviedex/api/class/source_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
-import 'package:html/parser.dart';
-import 'package:moviedex/api/class/subtitle_class.dart';
 import 'package:moviedex/api/contentproviders/contentprovider.dart';
 import 'package:video_player/video_player.dart';
 

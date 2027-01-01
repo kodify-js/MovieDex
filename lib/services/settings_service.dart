@@ -15,14 +15,106 @@
 
 import 'package:hive_flutter/hive_flutter.dart';
 import 'dart:async';
-import 'dart:io' show Directory, Platform;
+import 'dart:io' show Platform;
 import 'package:path_provider/path_provider.dart';
-import 'package:hive/hive.dart';
 import 'package:moviedex/api/class/content_class.dart';
+import 'package:moviedex/services/hive_helper.dart';
 import 'package:flutter/foundation.dart';
 
+/// Which player is used when the user presses "Play".
+enum PlayerMode {
+  /// Built-in native video player (extracted HLS/MP4 streams).
+  native('native', 'Native player'),
+
+  /// Web/iframe embed player (works when stream extraction fails).
+  embed('embed', 'Web (embed) player'),
+
+  /// Ask every time.
+  ask('ask', 'Ask every time');
+
+  final String value;
+  final String label;
+  const PlayerMode(this.value, this.label);
+
+  static PlayerMode fromValue(Object? value) => PlayerMode.values
+      .firstWhere((m) => m.value == value, orElse: () => PlayerMode.native);
+}
+
+/// Setting keys used across the app. Keep them in one place so the settings
+/// page, the player and the downloader always agree.
+class SettingKeys {
+  SettingKeys._();
+  // Playback
+  static const playerMode = 'playerMode';
+  static const defaultEmbedServer = 'defaultEmbedServer';
+  static const embedBlockPopups = 'embedBlockPopups';
+  static const defaultQuality = 'defaultQuality';
+  static const preferredLanguage = 'preferredLanguage';
+  static const autoPlayNext = 'autoPlayNext';
+  static const resumePlayback = 'resumePlayback';
+  static const seekDuration = 'seekDuration';
+  static const defaultPlaybackSpeed = 'defaultPlaybackSpeed';
+  static const keepScreenOn = 'keepScreenOn';
+  static const subtitlesEnabled = 'subtitlesEnabled';
+  static const subtitleFontSize = 'subtitleFontSize';
+  static const subtitleBackground = 'subtitleBackground';
+  // Downloads
+  static const downloadPath = 'downloadPath';
+  static const downloadWifiOnly = 'downloadWifiOnly';
+  static const downloadQuality = 'downloadQuality';
+  static const parallelSegments = 'parallelSegments';
+  static const downloadNotifications = 'downloadNotifications';
+  // Appearance / general
+  static const reduceMotion = 'reduceMotion';
+  static const textScale = 'textScale';
+  static const lockPortraitOnPhones = 'lockPortraitOnPhones';
+  static const startupTab = 'startupTab';
+  static const showUpdateDialog = 'showUpdateDialog';
+  // Advanced / cache
+  static const customEmbedTemplate = 'customEmbedTemplate';
+  static const useCustomProxy = 'useCustomProxy';
+  static const proxyUrl = 'proxyUrl';
+  static const cacheValidity = 'cacheValidity';
+
+  /// Theme keys owned by ThemeProvider (stored in the same box).
+  static const themeKeys = ['amoledMode', 'accentColor', 'fontFamily'];
+
+  /// Every user preference that "Reset all settings" restores. Watch
+  /// history, lists, privacy state and server choices are not included.
+  static const resettable = [
+    playerMode,
+    defaultEmbedServer,
+    customEmbedTemplate,
+    embedBlockPopups,
+    defaultQuality,
+    preferredLanguage,
+    autoPlayNext,
+    resumePlayback,
+    seekDuration,
+    defaultPlaybackSpeed,
+    keepScreenOn,
+    subtitlesEnabled,
+    subtitleFontSize,
+    subtitleBackground,
+    downloadPath,
+    downloadWifiOnly,
+    downloadQuality,
+    parallelSegments,
+    downloadNotifications,
+    reduceMotion,
+    textScale,
+    lockPortraitOnPhones,
+    startupTab,
+    showUpdateDialog,
+    useCustomProxy,
+    proxyUrl,
+    cacheValidity,
+    ...themeKeys,
+  ];
+}
+
 /// Manages application-wide settings and preferences
-class SettingsService {
+class SettingsService extends ChangeNotifier {
   static SettingsService? _instance;
   late Box _settingsBox;
   bool _isInitialized = false;
@@ -51,7 +143,7 @@ class SettingsService {
   /// Initialize settings storage and broadcast initial state
   Future<void> init() async {
     if (!_isInitialized) {
-      _settingsBox = await Hive.openBox('settings');
+      _settingsBox = await HiveHelper.openBox('settings');
       _isInitialized = true;
       _incognitoController.add(isIncognito);
 
@@ -72,6 +164,9 @@ class SettingsService {
   Future<String> _getDefaultDownloadPath() async {
     try {
       if (Platform.isAndroid) {
+        // Public Download folder. On Android 11+ apps may create their own
+        // files here without any storage permission. The downloader probes
+        // the folder and falls back to app storage if it is not writable.
         return '/storage/emulated/0/Download/MovieDex';
       } else if (Platform.isIOS) {
         final directory = await getApplicationDocumentsDirectory();
@@ -92,19 +187,160 @@ class SettingsService {
       }
     } catch (e) {
       debugPrint('Error getting default download path: $e');
-      return '/Downloads/MovieDex';
+      return (await appStorageDownloadPath()) ?? '/Downloads/MovieDex';
     }
   }
 
+  /// App-private download folder that never needs a permission.
+  static Future<String?> appStorageDownloadPath() async {
+    try {
+      if (Platform.isAndroid) {
+        final dir = await getExternalStorageDirectory();
+        if (dir != null) return '${dir.path}/Downloads';
+      }
+      final dir = await getApplicationDocumentsDirectory();
+      return '${dir.path}/MovieDex';
+    } catch (e) {
+      debugPrint('Error getting app storage path: $e');
+      return null;
+    }
+  }
+
+  /// Restores the platform default download location.
+  Future<String> resetDownloadPath() async {
+    final path = await _getDefaultDownloadPath();
+    await setDownloadPath(path);
+    return path;
+  }
+
+  /// Type-safe read that works even before [init] finished (main() opens
+  /// the settings box before runApp).
+  T _get<T>(String key, T defaultValue) {
+    final box = _isInitialized ? _settingsBox : HiveHelper.settings;
+    final value = box?.get(key);
+    if (value is T) return value;
+    // Hive may hand back ints for doubles that were stored as whole numbers.
+    if (defaultValue is double && value is num) return value.toDouble() as T;
+    return defaultValue;
+  }
+
   /// Current incognito mode state
-  bool get isIncognito =>
-      _settingsBox.get('incognitoMode', defaultValue: false);
+  bool get isIncognito => _get('incognitoMode', false);
 
   /// Current sync enabled state
-  bool get isSyncEnabled => _settingsBox.get('syncEnabled', defaultValue: true);
+  bool get isSyncEnabled => _get('syncEnabled', true);
 
   /// Last sync state before incognito mode
-  bool? get lastSyncState => _settingsBox.get('lastSyncState');
+  bool? get lastSyncState {
+    final value = _get<Object?>('lastSyncState', null);
+    return value is bool ? value : null;
+  }
+
+  // ---------------------------------------------------------------------
+  // Playback
+  // ---------------------------------------------------------------------
+
+  PlayerMode get playerMode =>
+      PlayerMode.fromValue(_get<Object?>(SettingKeys.playerMode, null));
+  Future<void> setPlayerMode(PlayerMode mode) =>
+      saveSetting(SettingKeys.playerMode, mode.value);
+
+  /// Id of the preferred embed server (see EmbedServers), empty = first.
+  String get defaultEmbedServer => _get(SettingKeys.defaultEmbedServer, '');
+
+  /// Optional user URL template for the web player (see EmbedServers).
+  String get customEmbedTemplate =>
+      _get(SettingKeys.customEmbedTemplate, '');
+
+  /// Block pop-ups / redirects inside the web player.
+  bool get embedBlockPopups => _get(SettingKeys.embedBlockPopups, true);
+
+  String get defaultQuality => _get(SettingKeys.defaultQuality, 'Auto');
+  String get preferredLanguage =>
+      _get(SettingKeys.preferredLanguage, 'original');
+
+  /// Resume from the last watched position.
+  bool get resumePlayback => _get(SettingKeys.resumePlayback, true);
+
+  /// Seconds skipped by double-tap / arrow keys.
+  int get seekDuration => _get(SettingKeys.seekDuration, 10);
+
+  double get defaultPlaybackSpeed =>
+      _get(SettingKeys.defaultPlaybackSpeed, 1.0);
+
+  bool get keepScreenOn => _get(SettingKeys.keepScreenOn, true);
+
+  bool get subtitlesEnabled => _get(SettingKeys.subtitlesEnabled, true);
+  double get subtitleFontSize => _get(SettingKeys.subtitleFontSize, 18.0);
+  bool get subtitleBackground => _get(SettingKeys.subtitleBackground, true);
+
+  // ---------------------------------------------------------------------
+  // Downloads
+  // ---------------------------------------------------------------------
+
+  /// Only download over Wi-Fi / ethernet.
+  bool get downloadWifiOnly => _get(SettingKeys.downloadWifiOnly, false);
+
+  /// 'ask', 'highest' or 'lowest'.
+  String get downloadQuality => _get(SettingKeys.downloadQuality, 'ask');
+
+  /// Number of HLS segments fetched in parallel (1-8).
+  int get parallelSegments =>
+      _get(SettingKeys.parallelSegments, 4).clamp(1, 8);
+
+  bool get downloadNotifications =>
+      _get(SettingKeys.downloadNotifications, true);
+
+  // ---------------------------------------------------------------------
+  // Appearance / general
+  // ---------------------------------------------------------------------
+
+  /// Disable non-essential animations.
+  bool get reduceMotion => _get(SettingKeys.reduceMotion, false);
+
+  /// Extra text scale applied on top of the system setting.
+  double get textScale => _get(SettingKeys.textScale, 1.0);
+
+  /// Lock phones (shortest side < 600dp) to portrait outside the player.
+  bool get lockPortraitOnPhones =>
+      _get(SettingKeys.lockPortraitOnPhones, true);
+
+  /// Tab shown when the app starts
+  /// (0 = Movies, 1 = TV, 2 = Downloads, 3 = Profile).
+  int get startupTab => _get(SettingKeys.startupTab, 0).clamp(0, 3);
+
+  /// Use the user's proxy for streams (see ProxyService).
+  bool get useCustomProxy => _get(SettingKeys.useCustomProxy, false);
+  String get proxyUrl => _get(SettingKeys.proxyUrl, '');
+
+  /// How long API responses are cached, in minutes (default 1 day).
+  int get cacheValidityMinutes =>
+      _get<num>(SettingKeys.cacheValidity, const Duration(days: 1).inMinutes)
+          .toInt();
+
+  /// Restores every key in [SettingKeys.resettable] to its default.
+  ///
+  /// Theme keys are deleted too; callers should also reset the in-memory
+  /// ThemeProvider state.
+  Future<void> resetToDefaults() async {
+    await _ensureInitialized();
+    await _settingsBox.deleteAll(SettingKeys.resettable);
+    // Mirror the defaults written by [init].
+    await _settingsBox.put(SettingKeys.showUpdateDialog, false);
+    await _settingsBox.put(_downloadPathKey, await _getDefaultDownloadPath());
+    _notify();
+  }
+
+  /// Deletes every stored setting (used by "Clear all local data") and
+  /// re-creates the defaults written on start-up.
+  Future<void> clearAllSettings() async {
+    await _ensureInitialized();
+    await _settingsBox.clear();
+    await _settingsBox.put(SettingKeys.showUpdateDialog, false);
+    await _settingsBox.put(_downloadPathKey, await _getDefaultDownloadPath());
+    _incognitoController.add(isIncognito);
+    _notify();
+  }
 
   /// Set incognito mode and handle related settings
   Future<void> setIncognitoMode(bool value) async {
@@ -120,14 +356,22 @@ class SettingsService {
 
     await _settingsBox.put('incognitoMode', value);
     _incognitoController.add(value);
+    _notify();
   }
 
   /// Enable/disable data synchronization
   Future<void> setSyncEnabled(bool value) async {
+    await _ensureInitialized();
     if (!isIncognito) {
       await _settingsBox.put('syncEnabled', value);
       await _settingsBox.put('lastSyncState', value);
+      _notify();
     }
+  }
+
+  void _notify() {
+    if (!_settingsController.isClosed) _settingsController.add(null);
+    notifyListeners();
   }
 
   /// Force refresh settings across all listeners
@@ -144,16 +388,18 @@ class SettingsService {
   }
 
   /// Clean up resources
+  @override
   void dispose() {
     _incognitoController.close();
     _settingsController.close();
+    super.dispose();
   }
 
   /// Current download path
   Future<String> get downloadPath async {
     await _ensureInitialized();
     final savedPath = _settingsBox.get(_downloadPathKey);
-    if (savedPath == null) {
+    if (savedPath is! String || savedPath.isEmpty) {
       final defaultPath = await _getDefaultDownloadPath();
       await _settingsBox.put(_downloadPathKey, defaultPath);
       return defaultPath;
@@ -165,37 +411,31 @@ class SettingsService {
   Future<void> setDownloadPath(String path) async {
     await _ensureInitialized();
     await _settingsBox.put(_downloadPathKey, path);
-    _settingsController.add(null); // Notify listeners
+    _notify();
   }
 
   /// Get auto-play next episode setting
-  bool get isAutoPlayNext =>
-      _settingsBox.get('autoPlayNext', defaultValue: true);
+  bool get isAutoPlayNext => _get(SettingKeys.autoPlayNext, true);
 
   /// Set auto-play next episode setting
   Future<void> setAutoPlayNext(bool value) async {
     await _ensureInitialized();
     await _settingsBox.put('autoPlayNext', value);
-    _settingsController.add(null); // Notify listeners
+    _notify();
   }
 
-  bool get isAutoPlayEnabled =>
-      _settingsBox.get('autoPlayNext', defaultValue: true);
+  bool get isAutoPlayEnabled => isAutoPlayNext;
 
-  Future<void> setAutoPlayEnabled(bool value) async {
-    await _settingsBox.put('autoPlayNext', value);
-    _settingsController.add(null);
-  }
+  Future<void> setAutoPlayEnabled(bool value) => setAutoPlayNext(value);
 
   /// Current show update dialog state
-  bool get showUpdateDialog =>
-      _settingsBox.get('showUpdateDialog', defaultValue: true);
+  bool get showUpdateDialog => _get(SettingKeys.showUpdateDialog, true);
 
   /// Set show update dialog state
   Future<void> setShowUpdateDialog(bool value) async {
     await _ensureInitialized();
     await _settingsBox.put('showUpdateDialog', value);
-    _settingsController.add(null); // Notify listeners
+    _notify();
   }
 
   /// Gets the appropriate server preference key based on content type
@@ -230,13 +470,14 @@ class SettingsService {
   /// Gets any setting with default value
   Future<T> getSetting<T>(String key, {T? defaultValue}) async {
     await init();
-    return _settingsBox.get(key, defaultValue: defaultValue) as T;
+    final value = _settingsBox.get(key, defaultValue: defaultValue);
+    return (value is T ? value : defaultValue) as T;
   }
 
-  /// Saves any setting
+  /// Saves any setting and notifies listeners
   Future<void> saveSetting(String key, dynamic value) async {
     await init();
     await _settingsBox.put(key, value);
-    _settingsController.add(null); // Notify listeners
+    _notify();
   }
 }

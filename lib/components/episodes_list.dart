@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:hive/hive.dart';
+import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/utils/utils.dart';
-import 'package:moviedex/pages/watch_page.dart';
+import 'package:moviedex/services/playback_launcher.dart';
 
 class EpisodesList extends StatefulWidget {
   final Episode episode;
@@ -19,12 +19,18 @@ class EpisodesList extends StatefulWidget {
 class _EpisodesListState extends State<EpisodesList> {
   bool isHovered = false;
   bool isPressed = false;
-  Box? storage;
+  ContentStore? storage;
 
   @override
   void initState() {
     super.initState();
-    Hive.openBox(widget.data.title).then((value) => storage = value);
+    ContentStore.open(
+            id: widget.data.id,
+            type: widget.data.type,
+            legacyTitle: widget.data.title)
+        .then((value) {
+      if (mounted) storage = value;
+    });
   }
 
   @override
@@ -39,14 +45,14 @@ class _EpisodesListState extends State<EpisodesList> {
       onTap: () {
         hivePut(storage: storage, key: "episode", value: 'E${episode.episode}');
         hivePut(storage: storage, key: "season", value: 'S${episode.season}');
-        Navigator.of(context).push(MaterialPageRoute(
-            builder: (context) => WatchPage(
-                  data: widget.data,
-                  episodeNumber: episode.episode,
-                  seasonNumber: episode.season,
-                  airDate: widget.airDate,
-                  title: episode.name,
-                )));
+        PlaybackLauncher.play(
+          context,
+          data: widget.data,
+          season: episode.season,
+          episode: episode.episode,
+          airDate: widget.airDate,
+          title: episode.name,
+        );
       },
       child: MouseRegion(
         cursor: SystemMouseCursors.click,

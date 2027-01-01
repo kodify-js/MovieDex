@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'dart:ui';
+import 'package:moviedex/widgets/motion.dart';
 
 class EpisodeListForPlayer extends StatefulWidget {
   final int? currentEpisode;
@@ -9,45 +10,59 @@ class EpisodeListForPlayer extends StatefulWidget {
   final bool hasNextEpisode;
 
   const EpisodeListForPlayer({
-    Key? key,
+    super.key,
     this.currentEpisode,
     required this.onEpisodeSelected,
     required this.episodes,
     this.hasNextEpisode = false,
-  }) : super(key: key);
+  });
 
   @override
   State<EpisodeListForPlayer> createState() => _EpisodeListForPlayerState();
 }
 
 class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
+  /// Panel width: up to 360dp (the player hides it at right: -400), at most
+  /// 85% of narrow screens.
+  double _panelWidth(BuildContext context) =>
+      (MediaQuery.sizeOf(context).width * 0.85).clamp(240.0, 360.0);
+
+  double _thumbWidth(BuildContext context) =>
+      (_panelWidth(context) * 0.42).clamp(96.0, 150.0);
+
   Widget _buildEpisodeThumbnail(Episode episode, bool isCurrentEpisode) {
+    final w = _thumbWidth(context);
+    final h = w * 9 / 16;
     return Stack(
       children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
           child: episode.image.isNotEmpty
-            ? Image.network(
-                episode.image,
-                width: 160,
-                height: 90,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => _buildPlaceholder(),
-              )
-            : _buildPlaceholder(),
+              ? Image.network(
+                  episode.image,
+                  width: w,
+                  height: h,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) =>
+                      _buildPlaceholder(w, h),
+                )
+              : _buildPlaceholder(w, h),
         ),
         if (isCurrentEpisode)
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withOpacity(0.3),
+                color: Theme.of(context)
+                    .colorScheme
+                    .primary
+                    .withValues(alpha: 0.3),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: const Center(
                 child: Icon(
                   Icons.play_arrow,
                   color: Colors.white,
-                  size: 40,
+                  size: 32,
                 ),
               ),
             ),
@@ -56,15 +71,15 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
     );
   }
 
-  Widget _buildPlaceholder() {
+  Widget _buildPlaceholder(double width, double height) {
     return Container(
-      width: 160,
-      height: 90,
+      width: width,
+      height: height,
       color: Colors.grey[900],
       child: Center(
         child: Icon(
           Icons.movie_outlined,
-          size: 40,
+          size: 32,
           color: Colors.grey[600],
         ),
       ),
@@ -74,15 +89,15 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 350, // Increased width for better visibility
+      width: _panelWidth(context),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.95),
+        color: Colors.black.withValues(alpha: 0.95),
         borderRadius: const BorderRadius.only(
           topLeft: Radius.circular(20),
           bottomLeft: Radius.circular(20),
         ),
         border: Border.all(
-          color: Colors.white.withOpacity(0.1),
+          color: Colors.white.withValues(alpha: 0.1),
           width: 1,
         ),
       ),
@@ -98,24 +113,26 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
               child: Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.1),
+                  color: Colors.white.withValues(alpha: 0.1),
                   border: Border(
                     bottom: BorderSide(
-                      color: Colors.white.withOpacity(0.1),
+                      color: Colors.white.withValues(alpha: 0.1),
                     ),
                   ),
                 ),
                 child: Row(
                   children: [
-                    const Text(
-                      'Episodes',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+                    const Expanded(
+                      child: Text(
+                        'Episodes',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                    const Spacer(),
                     IconButton(
                       icon: const Icon(Icons.close, color: Colors.white),
                       onPressed: () => widget.onEpisodeSelected(-1),
@@ -134,14 +151,21 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
               itemCount: widget.episodes.length,
               itemBuilder: (context, index) {
                 final episode = widget.episodes[index];
-                final isCurrentEpisode = widget.currentEpisode == episode.episode;
-                
-                return Container(
-                  margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+                final isCurrentEpisode =
+                    widget.currentEpisode == episode.episode;
+
+                return AnimatedContainer(
+                  duration: Motion.of(context, Motion.medium),
+                  curve: Motion.emphasized,
+                  margin:
+                      const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
-                    color: isCurrentEpisode 
-                        ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
+                    color: isCurrentEpisode
+                        ? Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.2)
                         : Colors.transparent,
                   ),
                   child: Material(
@@ -155,13 +179,15 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                           children: [
                             _buildEpisodeThumbnail(episode, isCurrentEpisode),
                             const SizedBox(width: 12),
-                            
+
                             // Episode info
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
                                     children: [
                                       Container(
                                         padding: const EdgeInsets.symmetric(
@@ -172,8 +198,9 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                                           color: Theme.of(context)
                                               .colorScheme
                                               .primary
-                                              .withOpacity(0.2),
-                                          borderRadius: BorderRadius.circular(4),
+                                              .withValues(alpha: 0.2),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
                                         ),
                                         child: Text(
                                           'EP ${episode.episode}',
@@ -187,7 +214,6 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                                         ),
                                       ),
                                       if (isCurrentEpisode) ...[
-                                        const SizedBox(width: 8),
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 8,
@@ -197,7 +223,8 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                                             color: Theme.of(context)
                                                 .colorScheme
                                                 .primary,
-                                            borderRadius: BorderRadius.circular(4),
+                                            borderRadius:
+                                                BorderRadius.circular(4),
                                           ),
                                           child: const Row(
                                             mainAxisSize: MainAxisSize.min,
@@ -207,12 +234,17 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                                                 color: Colors.white,
                                                 size: 12,
                                               ),
-                                              Text(
-                                                'PLAYING',
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold,
+                                              Flexible(
+                                                child: Text(
+                                                  'PLAYING',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
                                                 ),
                                               ),
                                             ],
@@ -221,12 +253,12 @@ class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
                                       ],
                                     ],
                                   ),
-                                  const SizedBox(height: 8),
+                                  const SizedBox(height: 6),
                                   Text(
                                     episode.name,
                                     style: const TextStyle(
                                       color: Colors.white,
-                                      fontSize: 16,
+                                      fontSize: 14,
                                       fontWeight: FontWeight.w500,
                                     ),
                                     maxLines: 2,

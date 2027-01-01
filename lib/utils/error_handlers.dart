@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:appwrite/appwrite.dart';
-import 'package:moviedex/services/connectivity_service.dart';
 import 'dart:io';
 
 class ErrorHandlers {

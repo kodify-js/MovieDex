@@ -12,7 +12,7 @@
  * Copyright (c) 2024 MovieDex Contributors
  */
 
-import 'package:hive/hive.dart';
+import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/services/cached_image_service.dart';
 
 /// Content type enumeration for Movies and TV Shows
@@ -98,7 +98,7 @@ String imagePath({
 
 /// Helper function for safe Hive storage operations
 Future<void> hivePut({
-  Box? storage,
+  ContentStore? storage,
   required String key,
   required String value
 }) async {

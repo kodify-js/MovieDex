@@ -5,34 +5,49 @@ import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
 import 'package:moviedex/api/contentproviders/contentprovider.dart';
-import 'package:moviedex/components/episode_selection_list.dart';
-import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/utils/utils.dart';
 import 'package:moviedex/components/horizontal_scroll_list.dart';
 import 'package:moviedex/pages/search_page.dart';
-import 'package:moviedex/pages/watch_page.dart';
+import 'package:moviedex/services/playback_launcher.dart';
 import 'package:moviedex/components/description_text.dart';
 import 'package:moviedex/components/episodes_section.dart';
-import 'package:hive/hive.dart';
+import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/services/list_service.dart';
 import 'package:moviedex/services/m3u8_downloader_service.dart';
+import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/pages/downloads_page.dart';
+import 'package:moviedex/pages/local_player_page.dart';
 import 'package:moviedex/components/download_icon_widget.dart';
 import 'package:moviedex/services/share_service.dart';
 import 'package:moviedex/components/download_button_widget.dart';
+import 'package:moviedex/components/cached_poster.dart';
+import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/widgets/error_widget.dart';
+import 'package:moviedex/widgets/motion.dart';
+import 'package:moviedex/widgets/skeletons.dart';
 
 class Infopage extends StatefulWidget {
   final int id;
   final String title;
   final String type;
-  final Box? storage; // Add storage parameter
+  final ContentStore? storage;
+
+  /// Poster shown immediately (and used for the Hero flight) while the
+  /// details load.
+  final String? posterUrl;
+
+  /// Hero tag of the poster that opened this page (must be unique).
+  final Object? heroTag;
 
   const Infopage(
       {super.key,
       required this.id,
       required this.type,
       required this.title,
-      this.storage}); // Add this parameter
+      this.storage,
+      this.posterUrl,
+      this.heroTag});
 
   @override
   State<Infopage> createState() => _InfopageState();
@@ -43,22 +58,21 @@ class _InfopageState extends State<Infopage> {
   TextEditingController textEditingController = TextEditingController();
   bool isDescriptionExpanded = false;
   int selectedSeason = 1;
-  Box? storage;
+  ContentStore? storage;
   bool _isInList = false;
   bool _isProcessing = false;
-  late ContentProvider contentProvider;
-  int _providerIndex = 0;
   final M3U8DownloaderService _downloader = M3U8DownloaderService();
-  List<StreamClass> _stream = [];
-  bool isError = false;
   bool _isLoadingStream = false;
   String _appname = "";
   String? airDate;
-  Contentclass? _contentData; // Add this variable to store content data
+  Future<Contentclass>? _detailsFuture;
   Future<void> _initStorage() async {
     try {
       if (storage == null || !storage!.isOpen) {
-        storage = await Hive.openBox(widget.title);
+        storage = widget.storage ??
+            await ContentStore.open(
+                id: widget.id, type: widget.type, legacyTitle: widget.title);
+        if (mounted) setState(() {});
       }
     } catch (e) {
       debugPrint('Error initializing storage: $e');
@@ -75,304 +89,257 @@ class _InfopageState extends State<Infopage> {
   void _navigateToPlayer(Contentclass data) async {
     await _initStorage(); // Ensure storage is open
 
-    Navigator.of(context)
-        .push(
-      MaterialPageRoute(
-        builder: (context) => WatchPage(
-          data: data,
-          episodeNumber:
-              int.parse((storage?.get("episode") ?? "E1").replaceAll("E", "")),
-          seasonNumber: selectedSeason,
-          airDate: airDate,
-          title: data.title,
-          storage: storage,
-        ),
-      ),
-    )
-        .then((value) async {
+    if (!mounted) return;
+    PlaybackLauncher.play(
+      context,
+      data: data,
+      episode: int.tryParse(
+              (storage?.get("episode") ?? "E1").toString().replaceAll("E", "")) ??
+          1,
+      season: selectedSeason,
+      airDate: airDate,
+      title: data.title,
+      storage: storage,
+    ).then((value) async {
       // Re-initialize storage when returning
       await _initStorage();
     });
   }
 
-  void _showLoadingDialog() {
+  /// Shows a small "looking for streams" dialog. Returns a function that
+  /// closes it (safe to call more than once).
+  VoidCallback _showLoadingDialog(ValueNotifier<bool> cancelled) {
+    var open = true;
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        content: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Preparing download...'),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Getting available streams',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.grey[400],
-                    ),
-                  ),
-                ],
+      builder: (dialogContext) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 3),
               ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.close),
-              onPressed: () {
-                Navigator.pop(context);
-                setState(() => _isLoadingStream = false);
-                ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Download cancelled')));
-              },
-            ),
-          ],
+              const SizedBox(width: 16),
+              const Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Preparing download…'),
+                    SizedBox(height: 4),
+                    Text('Looking for a downloadable stream',
+                        style: TextStyle(fontSize: 12, color: Colors.white60)),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancel',
+                icon: const Icon(Icons.close),
+                onPressed: () {
+                  cancelled.value = true;
+                  if (open) {
+                    open = false;
+                    Navigator.of(dialogContext).pop();
+                  }
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
+    return () {
+      if (open && mounted) {
+        open = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    };
   }
 
+  /// Entry point for every download button on this page.
   Future<void> _handleDownload(
     Contentclass data, {
     int? seasonNumber,
     int? episodeNumber,
   }) async {
+    final isTv = data.type == ContentType.tv.value;
+    if (isTv && (seasonNumber == null || episodeNumber == null)) {
+      _showEpisodeDownloadDialog(data);
+      return;
+    }
+    if (_isLoadingStream) return;
+
+    // Already downloaded → play it.
+    final existing = DownloadsManager.instance.getDownload(data.id,
+        seasonNumber: seasonNumber, episodeNumber: episodeNumber);
+    if (existing != null &&
+        (isTv ? existing.isEpisode : !existing.isEpisode) &&
+        existing.fileExists) {
+      await openDownloadedFile(context,
+          path: existing.filePath,
+          title: isTv
+              ? '${data.title} ${existing.episodeLabel}'
+              : data.title);
+      return;
+    }
+
+    final cancelled = ValueNotifier(false);
+    setState(() => _isLoadingStream = true);
+    final closeDialog = _showLoadingDialog(cancelled);
     try {
-      setState(() => _isLoadingStream = true);
-      if (data.type == ContentType.movie.value ||
-          (data.type == ContentType.tv.value &&
-              seasonNumber != null &&
-              episodeNumber != null)) {
-        _showLoadingDialog(); // Show loading dialog only for movies or selected TV episode
+      final streams = await _fetchDownloadStreams(
+        data,
+        season: seasonNumber,
+        episode: episodeNumber,
+        cancelled: cancelled,
+      );
+      closeDialog();
+      if (cancelled.value || !mounted) return;
+      if (streams.isEmpty) {
+        throw 'No downloadable stream found for this title right now. '
+            'Try again later or watch it with the web player.';
       }
 
-      // Initialize stream data
-      if (_stream.isEmpty) {
-        await getStream(1, 1);
-      }
+      // Language
+      final language = streams.length > 1
+          ? await _showLanguageDialog(streams)
+          : streams.first.language;
+      if (language == null || !mounted) return;
+      final stream = streams.firstWhere((s) => s.language == language,
+          orElse: () => streams.first);
 
-      if (_stream.isEmpty || isError) {
-        throw 'No streams available';
-      }
+      // Quality
+      final quality = await _pickDownloadQuality(stream);
+      if (quality == null || !mounted) return;
 
-      // Close loading dialog if still showing
-      if (mounted &&
-          (data.type == ContentType.movie.value ||
-              (data.type == ContentType.tv.value &&
-                  seasonNumber != null &&
-                  episodeNumber != null))) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-      if (data.type == ContentType.tv.value) {
-        if (seasonNumber != null && episodeNumber != null) {
-          await _handleEpisodeDownload(
-            data,
-            seasonNumber: seasonNumber,
-            episodeNumber: episodeNumber,
-          );
-        } else {
-          _showEpisodeDownloadDialog(data);
-        }
-      } else {
-        await _handleMovieDownload(data);
-      }
+      await _startDownload(data, stream, quality,
+          episodeNumber: episodeNumber, seasonNumber: seasonNumber);
     } catch (e) {
-      // Clear download state on error
-      DownloadsProvider.instance.removeDownload(data.id);
+      closeDialog();
       if (mounted) {
-        // Close loading dialog if still showing
-        Navigator.of(context, rootNavigator: true).pop();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download error: $e')),
+          SnackBar(content: Text('$e')),
         );
       }
     } finally {
-      if (mounted) {
-        setState(() => _isLoadingStream = false);
-      }
+      cancelled.dispose();
+      if (mounted) setState(() => _isLoadingStream = false);
     }
   }
 
-  void _showDownloadProgressDialog(int totalEpisodes) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Downloading Season'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(height: 16),
-            Text('Downloading $totalEpisodes episodes...'),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showSeasonEpisodeSelection(Contentclass data, int season) async {
-    final episodes = await api.getEpisodes(id: data.id, season: season);
-
-    if (!mounted) return;
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Select Episodes - Season $season'),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 400,
-          child: EpisodeSelectionList(
-            episodes: episodes,
-            onEpisodeSelected: (episode) async {
-              Navigator.pop(context);
-              await _handleEpisodeDownload(
-                data,
-                seasonNumber: season,
-                episodeNumber: episode.episode,
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _handleEpisodeDownload(
+  /// Tries every download-capable provider for the requested episode until
+  /// one returns a stream.
+  Future<List<StreamClass>> _fetchDownloadStreams(
     Contentclass data, {
-    required int seasonNumber,
-    required int episodeNumber,
+    int? season,
+    int? episode,
+    required ValueNotifier<bool> cancelled,
   }) async {
+    final provider = ContentProvider(
+      title: widget.title,
+      id: widget.id,
+      type: widget.type,
+      isAnime: data.genres.contains('Animation'),
+      isDownloadMode: true,
+      episodeNumber: episode,
+      seasonNumber: season,
+      airDate: airDate,
+      animeEpisode: [],
+    );
     try {
-      print('Handling download for S$seasonNumber E$episodeNumber');
-      if (_stream.isEmpty) {
-        await getStream(seasonNumber, episodeNumber);
-      }
+      await provider.loadRiveProviders().timeout(const Duration(seconds: 8));
+    } catch (_) {}
 
-      if (_stream.isEmpty || isError) {
-        throw 'No streams available';
-      }
-
-      final quality = await _showQualityDialog(_stream.first);
-      if (quality == null) return;
-
-      final language = _stream.length > 1
-          ? await _showLanguageDialog(_stream)
-          : _stream.first.language;
-      if (language == null) return;
-
-      await _startDownload(
-        data,
-        quality,
-        language,
-        episodeNumber: episodeNumber,
-        seasonNumber: seasonNumber,
-      );
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Episode $episodeNumber downloaded successfully')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error downloading episode: $e')),
-        );
+    for (final source in provider.providers) {
+      if (cancelled.value) return [];
+      try {
+        final List<StreamClass> result = List<StreamClass>.from(
+            await source.getStream().timeout(const Duration(seconds: 25)));
+        final usable = result
+            .where((s) => !s.isError && (s.url.isNotEmpty || s.sources.isNotEmpty))
+            .toList();
+        if (usable.isNotEmpty) return usable;
+      } catch (e) {
+        debugPrint('Download provider failed: $e');
       }
     }
+    return [];
   }
 
-  Future<void> _handleMovieDownload(Contentclass data) async {
-    if (_stream.isEmpty) {
-      await getStream(1, 1);
+  /// Picks a quality according to Settings › Downloads, or asks.
+  Future<String?> _pickDownloadQuality(StreamClass stream) async {
+    final sources =
+        stream.sources.where((s) => s.url.isNotEmpty).toList();
+    if (sources.isEmpty) return 'Auto';
+    if (sources.length == 1) return sources.first.quality;
+
+    int height(String q) =>
+        int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    final sorted = [...sources]
+      ..sort((a, b) => height(b.quality).compareTo(height(a.quality)));
+
+    switch (SettingsService.instance.downloadQuality) {
+      case 'highest':
+        return sorted.first.quality;
+      case 'lowest':
+        return sorted.last.quality;
+      default:
+        return _showQualityDialog(stream);
     }
-    print('Stream length: ${_stream[0].url}');
-    if (_stream.isEmpty || isError) {
-      throw 'No streams available';
-    }
-
-    final language = _stream.length > 1
-        ? await _showLanguageDialog(_stream)
-        : _stream.first.language;
-    if (language == null) return;
-
-    final quality = await _showQualityDialog(
-        _stream.firstWhere((e) => e.language == language));
-    if (quality == null) return;
-
-    await _startDownload(data, quality, language);
   }
 
   Future<void> _startDownload(
     Contentclass data,
-    String quality,
-    String language, {
+    StreamClass stream,
+    String quality, {
     int? episodeNumber,
     int? seasonNumber,
   }) async {
-    final stream = _stream.firstWhere((s) => s.language == language);
-    final sourceUrl = quality == 'Auto'
-        ? stream.url
-        : stream.sources
-            .firstWhere((s) => s.quality == quality,
-                orElse: () => stream.sources.first)
-            .url;
+    final match = stream.sources
+        .where((s) => s.quality == quality && s.url.isNotEmpty)
+        .toList();
+    final sourceUrl = quality == 'Auto' || match.isEmpty
+        ? (stream.url.isNotEmpty ? stream.url : stream.sources.first.url)
+        : match.first.url;
 
-    // Create proper title for episode downloads
-    String downloadTitle = data.title;
-    if (episodeNumber != null && seasonNumber != null) {
-      downloadTitle =
-          '${data.title} S${seasonNumber.toString().padLeft(2, '0')}E${episodeNumber.toString().padLeft(2, '0')}';
-    }
-
-    print('Starting download with URL: $sourceUrl');
-    print('Episode: $episodeNumber, Season: $seasonNumber');
+    final base = stream.baseUrl;
+    final headers = <String, String>{
+      if (base != null && base.isNotEmpty) ...{
+        'Referer': base.endsWith('/') ? base : '$base/',
+        'Origin': base.endsWith('/') ? base.substring(0, base.length - 1) : base,
+      },
+    };
 
     await _downloader.startDownload(
       context,
       sourceUrl,
-      downloadTitle,
+      data.title,
       data,
       quality,
       episodeNumber: episodeNumber,
       seasonNumber: seasonNumber,
+      headers: headers,
     );
-  }
 
-  Future<void> getStream(int season, int episode) async {
-    try {
-      contentProvider = ContentProvider(
-        title: widget.title,
-        id: widget.id,
-        type: widget.type,
-        isAnime: _contentData?.genres.contains('Animation'),
-        isDownloadMode: true,
-        episodeNumber: episode,
-        seasonNumber: season,
+    if (mounted) {
+      final label = episodeNumber != null
+          ? 'S${seasonNumber.toString().padLeft(2, '0')}E${episodeNumber.toString().padLeft(2, '0')}'
+          : data.title;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$label added to downloads'),
+          action: SnackBarAction(
+            label: 'View',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const DownloadsPage()),
+            ),
+          ),
+        ),
       );
-
-      if (_providerIndex >= contentProvider.providers.length) {
-        isError = true;
-        return;
-      }
-      _stream = await contentProvider.providers[_providerIndex].getStream();
-      _stream = _stream.where((element) => !element.isError).toList();
-
-      if (_stream.isEmpty) {
-        _providerIndex++;
-        await getStream(1, 1);
-      }
-    } catch (e) {
-      isError = true;
-      debugPrint('Stream error: $e');
     }
   }
 
@@ -469,7 +436,7 @@ class _InfopageState extends State<Infopage> {
   }
 
   void _showEpisodeDownloadDialog(Contentclass data) {
-    if (data.seasons == null || data.seasons == 0) {
+    if (data.seasons == null || data.seasons!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No episodes available for download')),
       );
@@ -554,7 +521,7 @@ class _InfopageState extends State<Infopage> {
                             isDownloaded: isDownloaded,
                             onTap: () async {
                               Navigator.pop(context);
-                              await _handleEpisodeDownload(
+                              await _handleDownload(
                                 data,
                                 seasonNumber: selectedSeason,
                                 episodeNumber: episode.episode,
@@ -695,80 +662,98 @@ class _InfopageState extends State<Infopage> {
     );
   }
 
+  /// Adds/removes [data] from My List (shared by both layouts).
+  Future<void> _toggleList(Contentclass data) async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+    try {
+      if (_isInList) {
+        await ListService.instance.removeFromList(data.id);
+      } else {
+        await ListService.instance.addToList(data);
+      }
+      if (!mounted) return;
+      setState(() {
+        _isInList = !_isInList;
+        _isProcessing = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _isInList ? 'Added to My List' : 'Removed from My List',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: Theme.of(context).colorScheme.primary,
+          duration: const Duration(seconds: 1),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isProcessing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error: ${e.toString()}'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  /// Check/add icon that morphs when the list state changes.
+  Widget _listIcon({double size = 24}) {
+    return AnimatedSwitcher(
+      duration: Motion.of(context, Motion.medium),
+      switchInCurve: Motion.enter,
+      switchOutCurve: Motion.exit,
+      transitionBuilder: (child, animation) => ScaleTransition(
+        scale: animation,
+        child: FadeTransition(opacity: animation, child: child),
+      ),
+      child: _isProcessing
+          ? SizedBox(
+              key: const ValueKey('busy'),
+              width: size * 0.8,
+              height: size * 0.8,
+              child: const CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+            )
+          : Icon(
+              _isInList ? Icons.check : Icons.add,
+              key: ValueKey(_isInList),
+              size: size,
+              color: Colors.white,
+            ),
+    );
+  }
+
   Widget _buildAddToListButton(Contentclass data) {
     return TextButton(
-      onPressed: _isProcessing
-          ? null
-          : () async {
-              setState(() => _isProcessing = true);
-              try {
-                if (_isInList) {
-                  await ListService.instance.removeFromList(data.id);
-                } else {
-                  await ListService.instance.addToList(data);
-                }
-                setState(() {
-                  _isInList = !_isInList;
-                  _isProcessing = false;
-                });
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        _isInList ? 'Added to My List' : 'Removed from My List',
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      duration: const Duration(seconds: 1),
-                    ),
-                  );
-                }
-              } catch (e) {
-                setState(() => _isProcessing = false);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Error: ${e.toString()}'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                }
-              }
-            },
+      onPressed: _isProcessing ? null : () => _toggleList(data),
       style: ButtonStyle(
         backgroundColor: WidgetStatePropertyAll(
           _isInList
               ? Theme.of(context).colorScheme.primary
               : const Color.fromARGB(177, 34, 34, 34),
         ),
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        ),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (_isProcessing)
-            const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-              ),
-            )
-          else
-            Icon(
-              _isInList ? Icons.check : Icons.add,
-              size: 24,
-              color: Colors.white,
-            ),
+          _listIcon(),
           const SizedBox(width: 8),
           Text(
             _isInList ? "In My List" : "Add to List",
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 18,
+              fontSize: 16,
               fontWeight: FontWeight.bold,
             ),
           ),
@@ -777,57 +762,41 @@ class _InfopageState extends State<Infopage> {
     );
   }
 
-  Widget _buildMobileListButton() {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Column(
-          children: [
-            IconButton(
-              onPressed: _isProcessing
-                  ? null
-                  : () async {
-                      final data = await api.getDetails(
-                          id: widget.id, type: widget.type);
-                      setState(() => _isProcessing = true);
-                      try {
-                        if (_isInList) {
-                          await ListService.instance.removeFromList(data.id);
-                        } else {
-                          await ListService.instance.addToList(data);
-                        }
-                        setState(() {
-                          airDate = data.seasons![selectedSeason].airDate;
-                          _isInList = !_isInList;
-                          _isProcessing = false;
-                        });
-                      } catch (e) {
-                        setState(() => _isProcessing = false);
-                      }
-                    },
-              icon: _isProcessing
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                      ),
-                    )
-                  : Icon(
-                      _isInList ? Icons.check : Icons.add,
-                      color: Colors.white,
-                      size: 32,
-                    ),
-            ),
-            Text(
-              _isInList ? "In My List" : "Add to List",
-              style: const TextStyle(color: Colors.white),
-            ),
-          ],
+  /// Icon + caption action used in the phone layout (My List, Share...).
+  Widget _buildIconAction({
+    required Widget icon,
+    required String label,
+    required VoidCallback? onPressed,
+  }) {
+    return InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(12),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 72),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(height: 36, child: Center(child: icon)),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(width: 16),
-      ],
+      ),
+    );
+  }
+
+  Widget _buildMobileListButton(Contentclass data) {
+    return _buildIconAction(
+      icon: _listIcon(size: 30),
+      label: _isInList ? "In My List" : "Add to List",
+      onPressed: _isProcessing ? null : () => _toggleList(data),
     );
   }
 
@@ -839,154 +808,12 @@ class _InfopageState extends State<Infopage> {
     );
   }
 
-  void _playDownloadedEpisode(Episode episode) {
-    if (_contentData == null) return;
-    // Implementation for playing downloaded episode
-  }
-
-  String _getEpisodeDisplayText(int seasonNumber, int episodeNumber) {
-    return 'S${seasonNumber.toString().padLeft(2, '0')}E${episodeNumber.toString().padLeft(2, '0')}';
-  }
-
   bool _isEpisodeDownloaded(int episodeNumber, int seasonNumber) {
     return DownloadsManager.instance.hasEpisodeDownload(
       widget.id,
       episodeNumber: episodeNumber,
       seasonNumber: seasonNumber,
     );
-  }
-
-  Future<void> _handleSingleEpisodeDownload(Episode episode) async {
-    if (_isEpisodeDownloaded(episode.episode, selectedSeason)) {
-      final download = DownloadsManager.instance.getDownload(
-        widget.id,
-        episodeNumber: episode.episode,
-        seasonNumber: selectedSeason,
-      );
-
-      if (download != null) {
-        _playDownloadedEpisode(episode);
-        return;
-      }
-    }
-
-    await storage?.put('episode', 'E${episode.episode}');
-    await storage?.put('season', 'S$selectedSeason');
-
-    if (_contentData != null) {
-      await _handleDownload(
-        _contentData!,
-        seasonNumber: selectedSeason,
-        episodeNumber: episode.episode,
-      );
-    }
-  }
-
-  Widget _buildEpisodeListItem(Episode episode) {
-    final isDownloaded = _isEpisodeDownloaded(episode.episode, selectedSeason);
-    final episodeText = _getEpisodeDisplayText(selectedSeason, episode.episode);
-
-    return ListTile(
-      leading: Stack(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.network(
-              episode.image,
-              width: 120,
-              height: 70,
-              fit: BoxFit.cover,
-            ),
-          ),
-          if (isDownloaded)
-            Positioned(
-              top: 4,
-              right: 4,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.green.withOpacity(0.8),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'Downloaded',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-      title: Row(
-        children: [
-          Text(
-            episodeText,
-            style: const TextStyle(
-              color: Colors.white70,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              episode.name,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
-      subtitle: Text(
-        episode.description,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(color: Colors.white70),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!isDownloaded)
-            IconButton(
-              icon: const Icon(Icons.download),
-              onPressed: () => _handleDownload(
-                _contentData!,
-                seasonNumber: selectedSeason,
-                episodeNumber: episode.episode,
-              ),
-            ),
-          IconButton(
-            icon: Icon(isDownloaded ? Icons.play_arrow : Icons.preview),
-            onPressed: () => _handleEpisodeSelected(episode.episode),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _handleEpisodeSelected(int episodeNumber) async {
-    if (_contentData == null) return;
-
-    await storage?.put('episode', 'E$episodeNumber');
-    await storage?.put('season', 'S$selectedSeason');
-
-    if (_isEpisodeDownloaded(episodeNumber, selectedSeason)) {
-      _playDownloadedEpisode(Episode(
-        id: widget.id,
-        season: selectedSeason,
-        episode: episodeNumber,
-        airDate: '',
-        name: '',
-        description: '',
-        image: '',
-      ));
-    } else {
-      _navigateToPlayer(_contentData!);
-    }
   }
 
   Widget _buildDownloadButton(Contentclass data) {
@@ -999,10 +826,6 @@ class _InfopageState extends State<Infopage> {
 
   @override
   void dispose() {
-    // Only close if we own the box (not passed from parent)
-    if (storage != null && storage!.isOpen && storage != widget.storage) {
-      storage!.close();
-    }
     super.dispose();
   }
 
@@ -1012,286 +835,521 @@ class _InfopageState extends State<Infopage> {
         () => _initStorage()); // Ensure storage is open when rebuilding
     storage?.get("season") ??
         hivePut(storage: storage, key: "season", value: "S1");
-    selectedSeason =
-        int.parse((storage?.get("season") ?? "S1").replaceAll("S", ""));
+    selectedSeason = int.tryParse(
+            (storage?.get("season") ?? "S1").toString().replaceAll("S", "")) ??
+        1;
     storage?.get("episode") ??
         hivePut(storage: storage, key: "episode", value: "E1");
-    final width = MediaQuery.of(context).size.width;
-    final isMobile = width < 600;
+
+    // Cached: rebuilds (storage opening, resizes, list toggles) must not
+    // refetch the details.
+    _detailsFuture ??= api.getDetails(id: widget.id, type: widget.type);
+
     return Scaffold(
-        appBar: AppBar(
-          title: Text(
-            widget.title != '' ? widget.title : _appname,
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-            ),
+      appBar: AppBar(
+        title: Text(
+          widget.title != '' ? widget.title : _appname,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        toolbarHeight: Responsive.isShortHeight(context) ? 48 : kToolbarHeight,
+        actions: [
+          IconButton(
+            tooltip: 'Search',
+            onPressed: () {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (context) => const SearchPage()));
+            },
+            icon: const Icon(Icons.search),
           ),
-          actions: [
-            IconButton(
-                onPressed: () {
-                  Navigator.of(context).push(MaterialPageRoute(
-                      builder: (context) => const SearchPage()));
-                },
-                icon: Icon(Icons.search)),
+        ],
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          // Side-by-side layout from 600dp (tablets, desktop, landscape
+          // phones); stacked hero layout on phones.
+          final wide = constraints.maxWidth >= Responsive.compactMax;
+          return FutureBuilder<Contentclass>(
+            future: _detailsFuture,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return ContentErrorWidget(
+                  error: snapshot.error.toString(),
+                  onRetry: () => setState(() => _detailsFuture =
+                      api.getDetails(id: widget.id, type: widget.type)),
+                );
+              }
+              final data = snapshot.data;
+              if (data != null) {
+                _appname = data.title;
+                final seasons = data.seasons;
+                if (airDate == null &&
+                    seasons != null &&
+                    selectedSeason >= 1 &&
+                    selectedSeason <= seasons.length) {
+                  airDate = seasons[selectedSeason - 1].airDate;
+                }
+              }
+              final loading =
+                  snapshot.connectionState == ConnectionState.waiting ||
+                      data == null;
+
+              return SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    wide
+                        ? _buildWideHeader(context, constraints, data)
+                        : _buildCompactHeader(context, constraints, data),
+                    if (loading)
+                      _buildDetailsSkeleton(context)
+                    else
+                      FadeInUp(
+                        child: _buildExtraSection(context, data),
+                      ),
+                    const SizedBox(height: 24),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  String get _playLabel {
+    if (widget.type != ContentType.tv.value) return 'Play';
+    return 'Play ${storage?.get("season") ?? "S1"}${storage?.get("episode") ?? "E1"}';
+  }
+
+  bool get _isMobilePlatform {
+    final platform = Theme.of(context).platform;
+    return !kIsWeb &&
+        (platform == TargetPlatform.iOS || platform == TargetPlatform.android);
+  }
+
+  Widget _buildPosterImage(String? url, {double? decodeWidth}) {
+    final image = url == null || url.isEmpty
+        ? Container(color: Colors.grey[900])
+        : CachedPoster(imageUrl: url, decodeWidth: decodeWidth);
+    return MaybeHero(tag: widget.heroTag, child: image);
+  }
+
+  Widget _buildTitle(Contentclass data,
+      {required double maxWidth, required double maxHeight, TextAlign? align}) {
+    final style = TextStyle(
+      color: Colors.white,
+      fontSize: Responsive.value(context,
+          compact: 26.0, medium: 30.0, expanded: 34.0, large: 40.0),
+      fontWeight: FontWeight.bold,
+      height: 1.15,
+    );
+    final text = Text(
+      data.title,
+      textAlign: align,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+    final logo = data.logoPath;
+    if (logo == null || logo.isEmpty) return text;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
+      child: Image.network(
+        logo,
+        fit: BoxFit.contain,
+        alignment:
+            align == TextAlign.center ? Alignment.center : Alignment.centerLeft,
+        errorBuilder: (_, __, ___) => text,
+      ),
+    );
+  }
+
+  Widget _buildPlayButton(Contentclass data, {bool expand = false}) {
+    final button = FilledButton.icon(
+      onPressed: () => _navigateToPlayer(data),
+      style: FilledButton.styleFrom(
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black,
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+      icon: const Icon(Icons.play_arrow_rounded, size: 26),
+      label: Text(
+        _playLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+      ),
+    );
+    return expand ? SizedBox(width: double.infinity, child: button) : button;
+  }
+
+  /// Rating / year / type / seasons chips.
+  Widget _buildMeta(Contentclass data, {WrapAlignment? alignment}) {
+    final year = (data.releaseDate ?? '').length >= 4
+        ? data.releaseDate!.substring(0, 4)
+        : null;
+    final seasons = data.seasons?.length ?? 0;
+    const style = TextStyle(color: Colors.white70, fontSize: 14);
+    final items = <Widget>[
+      if (data.rating != null && data.rating! > 0)
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.star_rounded, color: Colors.amber, size: 18),
+            const SizedBox(width: 4),
+            Text(data.rating!.toStringAsFixed(1),
+                style: style.copyWith(
+                    color: Colors.white, fontWeight: FontWeight.w600)),
           ],
         ),
-        body: SingleChildScrollView(
-          child: Column(
-            children: [
-              FutureBuilder(
-                future: api.getDetails(id: widget.id, type: widget.type),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return SizedBox(
-                      height: MediaQuery.of(context).size.height -
-                          AppBar().preferredSize.height,
-                      child: const Center(
-                        child: CircularProgressIndicator(),
-                      ),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Center(child: Text('Error: ${snapshot.error}'));
-                  }
-                  if (!snapshot.hasData || snapshot.data == null) {
-                    return const Center(child: Text('No data available'));
-                  }
+      if (year != null) Text(year, style: style),
+      Text(data.type == ContentType.tv.value ? 'TV Series' : 'Movie',
+          style: style),
+      if (data.type == ContentType.tv.value && seasons > 0)
+        Text('$seasons Season${seasons == 1 ? '' : 's'}', style: style),
+    ];
+    return Wrap(
+      alignment: alignment ?? WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 14,
+      runSpacing: 6,
+      children: items,
+    );
+  }
 
-                  Contentclass data = snapshot.data!;
-                  _contentData = data; // Store the content data
-                  _appname = data.title;
-                  return Column(
-                    children: [
-                      Container(
-                        width: width,
-                        height: 500,
-                        decoration: BoxDecoration(
-                          image: DecorationImage(
-                            image: NetworkImage(data.poster),
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Colors.transparent,
-                                Theme.of(context)
-                                    .colorScheme
-                                    .surface
-                                    .withValues(
-                                      alpha: 0.8,
-                                    ),
-                                Theme.of(context).colorScheme.surface,
-                              ],
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: Column(
-                              crossAxisAlignment: isMobile
-                                  ? CrossAxisAlignment.center
-                                  : CrossAxisAlignment.start,
-                              mainAxisAlignment: isMobile
-                                  ? MainAxisAlignment.center
-                                  : MainAxisAlignment.start,
-                              children: [
-                                Spacer(),
-                                Container(
-                                  margin: const EdgeInsets.only(
-                                      left: 16, right: 16),
-                                  child: data.logoPath == null
-                                      ? Text(
-                                          data.title,
-                                          style: TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 24,
-                                              fontWeight: FontWeight.bold),
-                                        )
-                                      : SizedBox(
-                                          width:
-                                              isMobile ? width / 2 : width / 4,
-                                          child: Image.network(
-                                            data.logoPath ?? '',
-                                            fit: BoxFit
-                                                .cover, // ensures the logo fits within bounds
-                                          ),
-                                        ),
-                                ),
-                                isMobile
-                                    ? TextButton(
-                                        onPressed: () {
-                                          _navigateToPlayer(data);
-                                        },
-                                        style: ButtonStyle(
-                                            backgroundColor:
-                                                WidgetStatePropertyAll(
-                                                    Colors.white),
-                                            shape: WidgetStatePropertyAll(
-                                                RoundedRectangleBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            5)))),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            Icon(Icons.play_arrow_rounded,
-                                                size: 24, color: Colors.black),
-                                            Text(
-                                                "Play ${widget.type == ContentType.tv.value ? '${storage?.get("season") ?? "S1"}${storage?.get("episode") ?? "E1"}' : ""}",
-                                                style: TextStyle(
-                                                    color: Colors.black,
-                                                    fontSize: 18,
-                                                    fontWeight:
-                                                        FontWeight.bold))
-                                          ],
-                                        ))
-                                    : Container(),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.start,
-                                  children: [
-                                    !isMobile
-                                        ? Container(
-                                            width: 200,
-                                            margin: isMobile
-                                                ? const EdgeInsets.only(top: 8)
-                                                : const EdgeInsets.only(
-                                                    left: 8, right: 8, top: 8),
-                                            child: TextButton(
-                                              onPressed: () =>
-                                                  _navigateToPlayer(data),
-                                              style: ButtonStyle(
-                                                  backgroundColor:
-                                                      WidgetStateProperty.all(
-                                                          Colors.white),
-                                                  shape: WidgetStateProperty.all(
-                                                      RoundedRectangleBorder(
-                                                          borderRadius:
-                                                              BorderRadius
-                                                                  .circular(
-                                                                      5)))),
-                                              child: Row(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                children: [
-                                                  const Icon(
-                                                      Icons.play_arrow_rounded,
-                                                      size: 24,
-                                                      color: Colors.black),
-                                                  Text(
-                                                      "Play ${widget.type == ContentType.tv.value ? '${storage?.get("season") ?? "S1"}${storage?.get("episode") ?? "E1"}' : ""}",
-                                                      style: const TextStyle(
-                                                          color: Colors.black,
-                                                          fontSize: 18,
-                                                          fontWeight:
-                                                              FontWeight.bold))
-                                                ],
-                                              ),
-                                            ),
-                                          )
-                                        : Container(),
-                                    const SizedBox(width: 8),
-                                    !isMobile
-                                        ? Container(
-                                            width: 150,
-                                            margin: isMobile
-                                                ? const EdgeInsets.only(top: 8)
-                                                : const EdgeInsets.only(
-                                                    left: 8, right: 8, top: 8),
-                                            child: _buildAddToListButton(data),
-                                          )
-                                        : const SizedBox(),
-                                  ],
-                                ),
-                                (Theme.of(context).platform ==
-                                                TargetPlatform.iOS ||
-                                            Theme.of(context).platform ==
-                                                TargetPlatform.android) &&
-                                        isMobile
-                                    ? Padding(
-                                        padding: EdgeInsets.zero,
-                                        child: _buildDownloadButton(data),
-                                      )
-                                    : const SizedBox(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(height: 8),
-                            DescriptionText(text: data.description),
-                            SizedBox(height: 8),
-                            Text("Genres: ${data.genres.join(", ")}",
-                                style: TextStyle(
-                                    fontSize: 16, color: Colors.grey)),
-                            Row(
-                              children: [
-                                Text("Rating: ${data.rating}",
-                                    style: TextStyle(
-                                        fontSize: 16, color: Colors.grey)),
-                                Icon(
-                                  Icons.star_rounded,
-                                  color: Colors.yellow,
-                                )
-                              ],
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.only(left: 16, top: 8),
-                              child: Row(
-                                spacing: 16,
-                                children: [
-                                  isMobile
-                                      ? _buildMobileListButton()
-                                      : !kIsWeb
-                                          ? _buildDownloadIcon(data)
-                                          : const SizedBox(),
-                                  Column(
-                                    children: [
-                                      IconButton(
-                                        onPressed: () =>
-                                            ShareService.shareContent(
-                                          data.id,
-                                          data.type,
-                                          data.title,
-                                        ),
-                                        icon: Icon(Icons.share),
-                                        color: Colors.white,
-                                        iconSize: 32,
-                                      ),
-                                      Text(
-                                        "Share",
-                                        style: TextStyle(color: Colors.white),
-                                      )
-                                    ],
-                                  )
-                                ],
-                              ),
-                            )
-                          ],
-                        ),
-                      ),
-                      data.type == ContentType.movie.value
-                          ? HorizontalScrollList(
-                              title: "Recommendations",
-                              fetchMovies: () => api.getRecommendations(
-                                  id: widget.id, type: widget.type),
-                              showNumber: false)
-                          : EpisodesSection(
-                              data: data, initialSeason: selectedSeason),
+  Widget _buildGenres(Contentclass data, {WrapAlignment? alignment}) {
+    if (data.genres.isEmpty) return const SizedBox.shrink();
+    return Wrap(
+      alignment: alignment ?? WrapAlignment.start,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final genre in data.genres)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+            ),
+            child: Text('$genre',
+                style: const TextStyle(color: Colors.white70, fontSize: 13)),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildShareAction(Contentclass data) {
+    return _buildIconAction(
+      icon: const Icon(Icons.share, color: Colors.white, size: 28),
+      label: 'Share',
+      onPressed: () => ShareService.shareContent(data.id, data.type, data.title),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Phone layout: full-width poster hero, then details below.
+  // ---------------------------------------------------------------------
+  Widget _buildCompactHeader(
+      BuildContext context, BoxConstraints constraints, Contentclass? data) {
+    final width = constraints.maxWidth;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final heroHeight = (width * 1.35)
+        .clamp(320.0, 560.0)
+        .clamp(0.0, (screenHeight * 0.72).clamp(320.0, 560.0));
+    final pad = Responsive.pagePadding(context);
+    final surface = Theme.of(context).colorScheme.surface;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: heroHeight,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildPosterImage(data?.poster ?? widget.posterUrl,
+                  decodeWidth: width),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.35, 0.8, 1.0],
+                    colors: [
+                      Colors.transparent,
+                      surface.withValues(alpha: 0.8),
+                      surface,
                     ],
-                  );
-                },
+                  ),
+                ),
+              ),
+              if (data != null)
+                Positioned(
+                  left: pad,
+                  right: pad,
+                  bottom: 8,
+                  child: FadeInUp(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildTitle(data,
+                            maxWidth: width * 0.6,
+                            maxHeight: heroHeight * 0.22,
+                            align: TextAlign.center),
+                        const SizedBox(height: 10),
+                        _buildMeta(data, alignment: WrapAlignment.center),
+                        const SizedBox(height: 14),
+                        _buildPlayButton(data, expand: true),
+                        if (_isMobilePlatform) _buildDownloadButton(data),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (data != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
+            child: FadeInUp(
+              delay: const Duration(milliseconds: 60),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DescriptionText(text: data.description),
+                  const SizedBox(height: 12),
+                  _buildGenres(data),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _buildMobileListButton(data),
+                      if (!_isMobilePlatform && !kIsWeb)
+                        _buildDownloadIcon(data),
+                      _buildShareAction(data),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Tablet / desktop layout: backdrop band, poster left, details right.
+  // ---------------------------------------------------------------------
+  Widget _buildWideHeader(
+      BuildContext context, BoxConstraints constraints, Contentclass? data) {
+    final size = MediaQuery.sizeOf(context);
+    final short = Responsive.isShortHeight(context);
+    final pad = Responsive.pagePadding(context);
+    final contentWidth =
+        constraints.maxWidth.clamp(0.0, Responsive.maxPageWidth) - pad * 2;
+    final posterWidth = (contentWidth * 0.26).clamp(150.0, 300.0);
+    final bandHeight = (size.height * 0.6).clamp(260.0, 560.0);
+    final topOffset = short ? 16.0 : (bandHeight * 0.28).clamp(32.0, 140.0);
+    final surface = Theme.of(context).colorScheme.surface;
+    final backdrop = data?.backdrop ?? '';
+
+    return Stack(
+      // The band may extend below short headers; it fades into the page.
+      clipBehavior: Clip.none,
+      children: [
+        // Full-bleed backdrop band fading into the page.
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: bandHeight,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (backdrop.isNotEmpty)
+                CachedPoster(
+                  imageUrl: backdrop,
+                  alignment: Alignment.topCenter,
+                  decodeWidth: constraints.maxWidth,
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.6, 1.0],
+                    colors: [
+                      surface.withValues(alpha: 0.35),
+                      surface.withValues(alpha: 0.85),
+                      surface,
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
-        ));
+        ),
+        MaxWidthBox(
+          maxWidth: Responsive.maxPageWidth,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(pad, topOffset, pad, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Poster card (Hero target).
+                Container(
+                  width: posterWidth,
+                  height: posterWidth * 1.5,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: _buildPosterImage(data?.poster ?? widget.posterUrl,
+                        decodeWidth: posterWidth),
+                  ),
+                ),
+                SizedBox(width: Responsive.value(context,
+                    compact: 20.0, medium: 24.0, expanded: 32.0, large: 40.0)),
+                Expanded(
+                  child: data == null
+                      ? _buildHeaderSkeleton()
+                      : FadeInUp(child: _buildWideDetails(data, contentWidth)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWideDetails(Contentclass data, double contentWidth) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildTitle(data, maxWidth: 420, maxHeight: 110),
+        const SizedBox(height: 14),
+        _buildMeta(data),
+        const SizedBox(height: 12),
+        _buildGenres(data),
+        const SizedBox(height: 20),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _buildPlayButton(data),
+            _buildAddToListButton(data),
+            if (_isMobilePlatform)
+              SizedBox(width: 220, child: _buildDownloadButton(data))
+            else if (!kIsWeb)
+              _buildDownloadIcon(data),
+            IconButton.filledTonal(
+              tooltip: 'Share',
+              onPressed: () =>
+                  ShareService.shareContent(data.id, data.type, data.title),
+              icon: const Icon(Icons.share),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: DescriptionText(text: data.description),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeaderSkeleton() {
+    return Skeleton(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: const [
+          SkeletonBox(width: 280, height: 40, radius: 8),
+          SizedBox(height: 16),
+          SkeletonBox(width: 180, height: 16, radius: 4),
+          SizedBox(height: 24),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              SkeletonBox(width: 140, height: 48, radius: 8),
+              SkeletonBox(width: 150, height: 48, radius: 8),
+            ],
+          ),
+          SizedBox(height: 24),
+          SkeletonBox(height: 14, radius: 4),
+          SizedBox(height: 8),
+          SkeletonBox(height: 14, radius: 4),
+          SizedBox(height: 8),
+          SkeletonBox(width: 240, height: 14, radius: 4),
+        ],
+      ),
+    );
+  }
+
+  /// Placeholder below the header while details load.
+  Widget _buildDetailsSkeleton(BuildContext context) {
+    if (Responsive.isTabletOrLarger(context)) {
+      return const PosterRowSkeleton();
+    }
+    final pad = Responsive.pagePadding(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
+      child: Skeleton(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: const [
+            SkeletonBox(width: 200, height: 28, radius: 6),
+            SizedBox(height: 16),
+            SkeletonBox(height: 48, radius: 8),
+            SizedBox(height: 20),
+            SkeletonBox(height: 14, radius: 4),
+            SizedBox(height: 8),
+            SkeletonBox(height: 14, radius: 4),
+            SizedBox(height: 8),
+            SkeletonBox(width: 220, height: 14, radius: 4),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Recommendations (movies) or episodes (TV) below the header.
+  Widget _buildExtraSection(BuildContext context, Contentclass data) {
+    if (data.type == ContentType.movie.value) {
+      return MaxWidthBox(
+        maxWidth: Responsive.maxPageWidth,
+        child: HorizontalScrollList(
+          title: "Recommendations",
+          fetchMovies: () =>
+              api.getRecommendations(id: widget.id, type: widget.type),
+          showNumber: false,
+        ),
+      );
+    }
+    final pad = Responsive.pagePadding(context);
+    return MaxWidthBox(
+      maxWidth: Responsive.maxPageWidth,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(pad, 24, pad, 0),
+        child: EpisodesSection(data: data, initialSeason: selectedSeason),
+      ),
+    );
   }
 }

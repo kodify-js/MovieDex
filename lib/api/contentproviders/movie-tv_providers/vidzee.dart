@@ -13,8 +13,6 @@
 
 import 'dart:convert';
 
-import 'package:appwrite/models.dart';
-import 'package:html/parser.dart';
 import 'package:http/http.dart' as http;
 import 'package:moviedex/api/class/source_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';

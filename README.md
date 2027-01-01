@@ -8,15 +8,16 @@ MovieDex is a Flutter-based movie and TV show streaming application that provide
 
 ## Features
 
-- 🎬 Movie & TV Show Streaming
-- 🔍 Advanced Search
-- 📱 Responsive Design
-- 🌙 Dark/AMOLED Theme
-- 📋 Watchlist Management
-- 🔐 User Authentication
-- 🔄 Cloud Sync
-- 📺 Multiple Video Quality
-- 🌐 Proxy Support
+- 🎬 Movie & TV show streaming with multiple servers and automatic fallback
+- 🌐 **Web (embed) player** – an in-app WebView player with a server switcher and pop-up/redirect blocking; works when native stream extraction fails
+- ⬇️ **Offline downloads** – persistent queue, pause/resume (even after a restart), parallel segment downloads, AES-128 HLS, Wi-Fi only mode, built-in offline player
+- 🔍 Advanced search, watchlist, watch history and continue watching
+- 📱 Responsive layouts for phones, foldables, tablets and desktop (bottom bar / navigation rail, adaptive grids, two-pane settings)
+- ✨ Smooth animations with a "Reduce motion" option
+- ⚙️ Extensive settings: default player, seek duration, playback speed, subtitles style, download location/quality/connections, text size, start-up tab and more
+- 🌙 Dark / AMOLED theme with custom accent colour and fonts
+- 🔐 Optional account + cloud sync (Appwrite)
+- 🌐 Proxy support
 
 ## Screenshots
 
@@ -62,86 +63,67 @@ MovieDex is a Flutter-based movie and TV show streaming application that provide
 ## Setup Instructions
 
 ### Prerequisites
-- Flutter SDK (3.0 or higher)
-- Dart SDK
-- Android Studio / VS Code
-- Git
+- Flutter SDK 3.27+ (stable channel)
+- Android Studio / Xcode / VS Code
+- A free [TMDB API key](https://www.themoviedb.org/settings/api)
 
-### Installation Steps
+### Build & run
 
-1. Clone the repository:
 ```bash
 git clone https://github.com/kodify-js/MovieDex.git
 cd MovieDex
-```
-
-2. Install dependencies:
-```bash
 flutter pub get
+
+# Configure keys (never commit env.json – it is git-ignored)
+cp env.example.json env.json   # then put your TMDB key in it
+flutter run --dart-define-from-file=env.json
 ```
 
-3. Setup TMDB API:
-   - Sign up at [TMDB](https://www.themoviedb.org/signup)
-   - Get your API key from [API Settings](https://www.themoviedb.org/settings/api)
-   - Create `lib/api/secrets.dart`:
-```dart
-const String apiKey = 'YOUR_TMDB_API_KEY';
-```
+Secrets are read at build time with `--dart-define`, so there is nothing to
+edit in `lib/api/secrets.dart`. Only `TMDB_API_KEY` is required.
 
-4. Appwrite Setup:
-   - Create a new Appwrite project at [Appwrite Console](https://cloud.appwrite.io/)
-   - Create a new platform for Flutter in your project settings
-   - Update `lib/api/secrets.dart` with your Appwrite credentials:
-```dart
-// TMDB API Key
-const String apiKey = 'YOUR_TMDB_API_KEY';
+### Optional: accounts & cloud sync (Appwrite)
 
-// Appwrite Credentials
-const projectId = "<YOUR Appwrite project Id>";
-const databaseId = "<YOUR Appwrite database Id>";
-const watchHistoryCollection = "<YOUR Appwrite  watchHistoryCollection Id>";
-const userListCollection = "<YOUR Appwrite userListCollection Id>";
-const mixpanelToken = "<YOUR Mixpanel Token>";
+1. Create a project at [Appwrite Console](https://cloud.appwrite.io/) and add
+   a Flutter platform with the package name `com.kodify.moviedex`.
+2. Enable Email/Password auth, create a database with a watch-history and a
+   user-list collection.
+3. Fill `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID`,
+   `APPWRITE_WATCH_HISTORY_COLLECTION` and `APPWRITE_USER_LIST_COLLECTION` in
+   `env.json` (and `APPWRITE_ENDPOINT` if you self-host).
 
-```
-   - Create `lib/services/appwrite_service.dart`:
+Without these values the app works fully offline and simply hides sync.
 
-5. Generate Hive Adapters:
+### Development
+
 ```bash
-flutter pub run build_runner build
+flutter analyze          # static analysis (CI fails on errors)
+flutter test             # unit tests (downloads, HLS parser, embed servers)
+dart run build_runner build --delete-conflicting-outputs   # regenerate Hive adapters
 ```
 
-6. Run the app:
-```bash
-flutter run
-```
+CI (`.github/workflows/ci.yml`) runs analysis, tests and a debug APK build on
+every pull request.
 
-## Configuration
+### Downloads – where are files stored?
 
-### Appwrite Setup Details
-1. Go to [Appwrite Console](https://cloud.appwrite.io/)
-2. Create a new project
-3. Add Flutter platform:
-   - Go to your project settings
-   - Click on 'Add Platform'
-   - Choose 'Flutter App'
-   - Add your app's package name (e.g., `com.kodify.moviedex`)
-4. Enable Authentication:
-   - Go to Auth > Settings
-   - Enable Email/Password sign-in method
-5. Setup Database:
-   - Create a new database
-   - Create necessary collections (watchlist, user_preferences)
-   - Set up appropriate attributes and indexes
-   - Configure read/write permissions
+* **Android:** `Download/MovieDex` by default. On Android 11+ this needs no
+  storage permission. If the folder isn't writable, MovieDex asks for access
+  or falls back to its app folder (`Android/data/com.kodify.moviedex/files`).
+  You can change the location in *Settings › Downloads*.
+* **iOS:** the app's Documents folder.
+* **Desktop:** `~/Downloads/MovieDex`.
 
-### TMDB API Setup
-1. Create account on [TMDB](https://www.themoviedb.org/)
-2. Request an API key
-3. open `secrets.dart`:
-```dart
-const String apiKey = 'YOUR_API_KEY';
-```
+### Known limitations
+
+* HLS downloads are saved as MPEG-TS data in an `.mp4` file. The in-app
+  player (Android/ExoPlayer) and most desktop players handle this; some
+  strict players (e.g. iOS Files preview) may not.
+* DRM-protected streams (SAMPLE-AES / FairPlay / Widevine) cannot be downloaded.
+* The web (embed) player needs Android, iOS or macOS; on Windows/Linux it
+  opens the embed page in your browser.
+* Embed servers are third-party sites whose availability changes; you can add
+  your own URL template in *Settings › Playback*.
 
 ## Contributing
 
@@ -197,7 +179,7 @@ lib/
 ├── pages/           # Application screens
 ├── providers/       # State management
 ├── services/        # Business logic
-└── utils/          # Helper functions
+└── utils/          # Helper functions (responsive breakpoints, orientation)
 ```
 
 ### Key Files

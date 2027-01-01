@@ -1,69 +1,78 @@
+// MovieDex - Background keep-alive for downloads (Android)
+//
+// The actual downloading happens in the main isolate
+// (see M3U8DownloaderService). This foreground service only keeps the app
+// process alive while downloads are running so Android doesn't kill it when
+// the user leaves the app.
+//
+// IMPORTANT: the service must never start on boot. flutter_background_service
+// defaults to `autoStartOnBoot: true`; on Android 14+ starting a `dataSync`
+// foreground service from BOOT_COMPLETED throws
+// ForegroundServiceStartNotAllowedException, which crashed MovieDex every time
+// the phone restarted.
+//
+// Part of MovieDex - MIT Licensed
+
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show DartPluginRegistrant;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:dio/dio.dart';
 
 class BackgroundDownloadService {
-  static final BackgroundDownloadService _instance = BackgroundDownloadService._internal();
+  static final BackgroundDownloadService _instance =
+      BackgroundDownloadService._internal();
   static BackgroundDownloadService get instance => _instance;
-  
+
   static const int notificationId = 888;
   static const String channelId = 'downloads';
   static const String channelName = 'Downloads';
-  
-  final FlutterBackgroundService _service = FlutterBackgroundService();
-  final FlutterLocalNotificationsPlugin _notifications = FlutterLocalNotificationsPlugin();
+
+  final FlutterLocalNotificationsPlugin _notifications =
+      FlutterLocalNotificationsPlugin();
+  FlutterBackgroundService? _service;
   bool _isInitialized = false;
-  
+  Future<void>? _initFuture;
+
   BackgroundDownloadService._internal();
 
-  Future<void> init() async {
-    if (_isInitialized) return;
+  bool get _supported => !kIsWeb && Platform.isAndroid;
 
+  Future<void> init() {
+    if (_isInitialized || !_supported) return Future.value();
+    return _initFuture ??= _init().whenComplete(() => _initFuture = null);
+  }
+
+  Future<void> _init() async {
     try {
-      // Initialize notifications first
-      const androidSettings = AndroidInitializationSettings('@mipmap/launcher_icon');
-      const initSettings = InitializationSettings(android: androidSettings);
-      
-      bool? success = await _notifications.initialize(
-        initSettings,
-        onDidReceiveNotificationResponse: (response) {
-          debugPrint('Notification clicked: ${response.payload}');
-        },
-      );
-
-      if (success != true) {
-        debugPrint('Notification initialization failed');
-        return;
-      }
-
-      // Create notification channel
       final androidPlugin = _notifications.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
-          
-      if (androidPlugin != null) {
-        await androidPlugin.createNotificationChannel(
-          const AndroidNotificationChannel(
-            channelId,
-            channelName,
-            importance: Importance.low,
-            enableVibration: false,
-            playSound: false,
-          ),
-        );
-      }
+      await androidPlugin?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          channelId,
+          channelName,
+          description: 'Shows download progress',
+          importance: Importance.low,
+          enableVibration: false,
+          playSound: false,
+        ),
+      );
 
-      // Configure background service
-      await _service.configure(
+      _service = FlutterBackgroundService();
+      await _service!.configure(
         androidConfiguration: AndroidConfiguration(
           onStart: onStart,
           autoStart: false,
+          // Never start on boot – see the comment at the top of this file.
+          autoStartOnBoot: false,
           isForegroundMode: true,
           notificationChannelId: channelId,
-          initialNotificationTitle: 'Downloads Service',
-          initialNotificationContent: 'Preparing download...',
+          initialNotificationTitle: 'MovieDex',
+          initialNotificationContent: 'Preparing downloads…',
           foregroundServiceNotificationId: notificationId,
+          foregroundServiceTypes: [AndroidForegroundType.dataSync],
         ),
         iosConfiguration: IosConfiguration(
           autoStart: false,
@@ -71,7 +80,6 @@ class BackgroundDownloadService {
           onBackground: onIosBackground,
         ),
       );
-
       _isInitialized = true;
     } catch (e) {
       debugPrint('Background service init error: $e');
@@ -79,48 +87,48 @@ class BackgroundDownloadService {
     }
   }
 
+  /// Starts the keep-alive service. Never throws.
   Future<bool> start() async {
-    if (!_isInitialized) {
+    if (!_supported) return false;
+    try {
       await init();
+      if (!_isInitialized || _service == null) return false;
+      if (await _service!.isRunning()) return true;
+      return await _service!.startService();
+    } catch (e) {
+      // e.g. ForegroundServiceStartNotAllowedException when the app is in
+      // the background – downloads still continue while the app is alive.
+      debugPrint('Could not start background service: $e');
+      return false;
     }
-    return await _service.startService();
   }
 
+  /// Stops the keep-alive service. Never throws.
   Future<void> stop() async {
-    if (!await isRunning()) return;
-    
-    // Call invoke without awaiting since it returns void
-    _service.invoke("stopService");
-    
-    // Wait for service to actually stop
-    final maxWaitTime = Duration(seconds: 5);
-    final startTime = DateTime.now();
-    
-    while (await _service.isRunning()) {
-      if (DateTime.now().difference(startTime) > maxWaitTime) {
-        debugPrint('Service stop timeout');
-        break;
+    if (!_supported || _service == null) return;
+    try {
+      if (await _service!.isRunning()) {
+        _service!.invoke('stopService');
       }
-      await Future.delayed(const Duration(milliseconds: 100));
+    } catch (e) {
+      debugPrint('Could not stop background service: $e');
     }
+  }
+
+  /// Tells the service the app is still alive (see the watchdog in onStart).
+  void ping() {
+    try {
+      _service?.invoke('ping');
+    } catch (_) {}
   }
 
   Future<bool> isRunning() async {
-    return await _service.isRunning();
-  }
-
-  Future<void> _downloadSegment(String url, String savePath) async {
-    if (!await isRunning()) {
-      await start();
+    if (!_supported || _service == null) return false;
+    try {
+      return await _service!.isRunning();
+    } catch (_) {
+      return false;
     }
-    // ...rest of method...
-  }
-
-  Future<void> _combineSegments(String dirPath, String outputPath, int count) async {
-    if (!await isRunning()) {
-      await start();
-    }
-    // ...rest of method...
   }
 }
 
@@ -131,65 +139,32 @@ Future<bool> onIosBackground(ServiceInstance service) async {
 
 @pragma('vm:entry-point')
 void onStart(ServiceInstance service) async {
+  // Runs in a separate background isolate. Keep it minimal: no Hive, no
+  // plugins that need an Activity.
+  DartPluginRegistrant.ensureInitialized();
+
   if (service is AndroidServiceInstance) {
-    service.setAsForegroundService();
+    try {
+      await service.setAsForegroundService();
+    } catch (e) {
+      debugPrint('setAsForegroundService failed: $e');
+      await service.stopSelf();
+      return;
+    }
   }
 
-  final dio = Dio();
-  final notifications = FlutterLocalNotificationsPlugin();
-
-  service.on('downloadSegment').listen((event) async {
-    if (event == null) return;
-    
-    try {
-      final url = event['url'] as String;
-      final savePath = event['savePath'] as String;
-      final retries = event['retries'] as int;
-
-      // Download logic
-      final response = await dio.get(
-        url,
-        options: Options(
-          responseType: ResponseType.bytes,
-          followRedirects: true,
-        ),
-      );
-
-      if (response.statusCode == 200) {
-        final file = File(savePath);
-        await file.writeAsBytes(response.data);
-      }
-    } catch (e) {
-      service.invoke('downloadError', {'error': e.toString()});
-    }
-  });
-
-  service.on('combineSegments').listen((event) async {
-    if (event == null) return;
-    
-    try {
-      final dirPath = event['dirPath'] as String;
-      final outputPath = event['outputPath'] as String;
-      final count = event['count'] as int;
-
-      final output = await File(outputPath).open(mode: FileMode.writeOnly);
-      
-      for (var i = 0; i < count; i++) {
-        final segment = File('$dirPath/segment_$i.ts');
-        if (await segment.exists()) {
-          final bytes = await segment.readAsBytes();
-          await output.writeFrom(bytes);
-          await segment.delete();
-        }
-      }
-      
-      await output.close();
-    } catch (e) {
-      service.invoke('combineError', {'error': e.toString()});
-    }
-  });
-
-  service.on('stopService').listen((event) async {
+  service.on('stopService').listen((_) async {
     await service.stopSelf();
+  });
+
+  // Safety net: never keep the service alive forever if the app process
+  // forgot to stop it (e.g. it crashed). The main isolate pings every 30s.
+  var lastPing = DateTime.now();
+  service.on('ping').listen((_) => lastPing = DateTime.now());
+  Timer.periodic(const Duration(minutes: 1), (timer) async {
+    if (DateTime.now().difference(lastPing) > const Duration(minutes: 3)) {
+      timer.cancel();
+      await service.stopSelf();
+    }
   });
 }
