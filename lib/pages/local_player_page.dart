@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:moviedex/services/hive_helper.dart';
+import 'package:moviedex/services/m3u_playlist.dart';
 import 'package:moviedex/services/media_library.dart';
 import 'package:moviedex/services/media_platform.dart';
 import 'package:moviedex/services/settings_service.dart';
@@ -54,6 +55,36 @@ Future<void> openMedia(BuildContext context, List<MediaItem> queue,
     return;
   }
   if (canPlayLocalFilesInApp) {
+    // An item with a duration has played before, so it is a stream.
+    if (item.isPlaylist ||
+        (item.isNetwork &&
+            item.duration == null &&
+            M3uPlaylist.mayBePlaylist(Uri.parse(item.uri)))) {
+      final loaded = await showDialog<({List<MediaItem>? entries})>(
+          context: context, builder: (_) => _PlaylistLoading(item));
+      // Null when the user dismissed the dialog.
+      if (loaded == null || !context.mounted) return;
+      if (loaded.entries case final entries?) {
+        // Recents keep the playlist instead of every channel watched.
+        if (remember) await MediaLibrary.instance.remember(item.asPlaylist());
+        if (!context.mounted) return;
+        queue = entries;
+        index = 0;
+        remember = false;
+      } else if (item.isPlaylist) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't load that playlist")));
+        return;
+      }
+    }
+    // Other playlists in the recent list can't play as part of a queue.
+    final selected = queue[index];
+    queue = [
+      for (final m in queue)
+        if (!m.isPlaylist || identical(m, selected)) m
+    ];
+    index = queue.indexWhere((m) => identical(m, selected));
+    if (!context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) =>
@@ -68,6 +99,35 @@ Future<void> openMedia(BuildContext context, List<MediaItem> queue,
     }
   }
   if (context.mounted) await openWithSystemPlayer(context, item.uri);
+}
+
+/// Shown while a playlist link is read. Dismissing it cancels opening.
+class _PlaylistLoading extends StatefulWidget {
+  final MediaItem item;
+  const _PlaylistLoading(this.item);
+
+  @override
+  State<_PlaylistLoading> createState() => _PlaylistLoadingState();
+}
+
+class _PlaylistLoadingState extends State<_PlaylistLoading> {
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final entries = await M3uPlaylist.load(widget.item);
+    // Not current while the dialog is already closing.
+    if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+      Navigator.pop(context, (entries: entries));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      const Center(child: CircularProgressIndicator());
 }
 
 Future<void> openWithSystemPlayer(BuildContext context, String uri) async {
@@ -206,6 +266,10 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
         allowBackgroundPlayback: SystemMediaPlayback.supported);
     final controller = item.isNetwork
         ? VideoPlayerController.networkUrl(Uri.parse(item.uri),
+            // Android only recognises .m3u8 by itself.
+            formatHint: M3uPlaylist.hasExtension(Uri.parse(item.uri))
+                ? VideoFormat.hls
+                : null,
             videoPlayerOptions: options)
         : VideoPlayerController.file(File(item.uri),
             videoPlayerOptions: options);
@@ -862,6 +926,7 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
             _subtitles, controller!.value.position, _subtitleDelay)
         : null;
     final controls = _showControls && !pip;
+    final buffering = !_ready || controller!.value.isBuffering;
     return PopScope(
       canPop: !_locked,
       onPopInvokedWithResult: (popped, _) {
@@ -909,9 +974,16 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
               ),
               if (subtitle != null)
                 SubtitleText(subtitle, raised: controls && !_locked),
-              if (!_ready || controller!.value.isBuffering)
-                const IgnorePointer(
-                  child: Center(child: CircularProgressIndicator()),
+              // The controls show it in place of the play button.
+              if (buffering && (!controls || _locked))
+                IgnorePointer(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                        right: _showQueue && !pip && UpNextPanel.fitsBeside(context)
+                            ? 380
+                            : 0),
+                    child: const Center(child: CircularProgressIndicator()),
+                  ),
                 ),
               AnimatedOpacity(
                 opacity: controls ? 1 : 0,
@@ -926,6 +998,7 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
                               ? '${_index + 1} of ${_queue.length}'
                               : null,
                           ready: _ready,
+                          buffering: buffering,
                           playing: controller?.value.isPlaying ?? false,
                           position: _drag != null
                               ? Duration(milliseconds: _drag!.round())

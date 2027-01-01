@@ -15,6 +15,7 @@ class _FakeVideo extends VideoPlayerPlatform {
   bool playing = false;
   double volume = 1;
   double speed = 1;
+  bool loads = true;
   Duration position = Duration.zero;
 
   @override
@@ -24,11 +25,13 @@ class _FakeVideo extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async => 1;
   @override
-  Stream<VideoEvent> videoEventsFor(int playerId) => Stream.value(VideoEvent(
-        eventType: VideoEventType.initialized,
-        duration: const Duration(seconds: 100),
-        size: const Size(1600, 900),
-      ));
+  Stream<VideoEvent> videoEventsFor(int playerId) => loads
+      ? Stream.value(VideoEvent(
+          eventType: VideoEventType.initialized,
+          duration: const Duration(seconds: 100),
+          size: const Size(1600, 900),
+        ))
+      : const Stream.empty();
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
   @override
@@ -138,7 +141,9 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   }
 
-  Future<void> openStreamingPlayer(WidgetTester tester) async {
+  Future<void> openStreamingPlayer(WidgetTester tester,
+      {Duration? startPosition,
+      ValueChanged<Duration?>? onUseWebPlayer}) async {
     await tester.pumpWidget(MaterialApp(
       home: ContentPlayer(
         data: Contentclass(
@@ -161,6 +166,8 @@ void main() {
         title: 'Example',
         servers: const [],
         currentServerIndex: 0,
+        startPosition: startPosition,
+        onUseWebPlayer: onUseWebPlayer,
       ),
     ));
     await settle(tester);
@@ -213,6 +220,53 @@ void main() {
     ));
     await settle(tester);
     await checkCommonKeys(tester);
+    await close(tester);
+  });
+
+  testWidgets('loading spinner sits between the seek buttons', (tester) async {
+    video.loads = false;
+    tester.view.physicalSize = const Size(1200, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(
+      home: LocalPlayerPage(
+        queue: [
+          MediaItem(uri: 'https://example.com/a.mp4', title: 'A'),
+          MediaItem(uri: 'https://example.com/b.mp4', title: 'B'),
+        ],
+        remember: false,
+      ),
+    ));
+    await settle(tester);
+    for (var open = 0; open < 2; open++) {
+      // One spinner only, also while the queue moves the controls aside.
+      final spinner = tester.getCenter(find.byType(CircularProgressIndicator));
+      final back = tester.getCenter(find.byTooltip('Back 10 seconds'));
+      final forward = tester.getCenter(find.byTooltip('Forward 10 seconds'));
+      expect(spinner.dx, closeTo((back.dx + forward.dx) / 2, 0.5));
+      expect(spinner.dy, closeTo(back.dy, 0.5));
+      await press(tester, LogicalKeyboardKey.keyE);
+    }
+    await close(tester);
+  });
+
+  testWidgets('switching to the web player keeps the position', (tester) async {
+    Duration? handedOver;
+    await openStreamingPlayer(tester,
+        startPosition: const Duration(seconds: 40),
+        onUseWebPlayer: (position) => handedOver = position);
+    expect(video.position, const Duration(seconds: 40));
+    expect(video.playing, isTrue);
+
+    await tester.tap(find.byTooltip('Playback options'));
+    await tester.pump(const Duration(milliseconds: 600));
+    final option = find.textContaining('Use web player');
+    await tester.ensureVisible(option);
+    await settle(tester);
+    await tester.tap(option);
+    await settle(tester);
+    expect(handedOver, const Duration(seconds: 40));
+    expect(video.playing, isFalse);
     await close(tester);
   });
 

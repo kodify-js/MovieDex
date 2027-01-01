@@ -362,6 +362,11 @@ class YourVideosRail extends StatelessWidget {
                   ? const []
                   : [
                       IconButton(
+                        tooltip: 'Remove all',
+                        onPressed: () => MediaActions.removeAll(context),
+                        icon: const Icon(AppIcons.delete, size: 20),
+                      ),
+                      IconButton(
                         tooltip: 'Open link',
                         onPressed: () => MediaActions.openLink(context),
                         icon: const Icon(AppIcons.link, size: 20),
@@ -403,6 +408,7 @@ class YourVideosRail extends StatelessWidget {
                       child: MediaCard(
                         item: items[i],
                         onTap: () => openMedia(context, [items[i]]),
+                        onRemove: () => MediaLibrary.instance.forget(items[i]),
                       ),
                     ),
                   ),

@@ -436,6 +436,39 @@ void main() {
     }
   }
 
+  testWidgets('your videos can be removed one by one or all at once',
+      (tester) async {
+    Future<void> tap(Finder finder) async {
+      await tester.runAsync(() async {
+        await tester.tap(finder);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await tester.runAsync(() async {
+      await HiveHelper.settings!.clear();
+      for (final n in ['a', 'b', 'c']) {
+        await MediaLibrary.instance
+            .remember(MediaItem(uri: '/$n.mp4', title: 'Video $n'));
+      }
+    });
+    await _pump(tester,
+        const Scaffold(body: SingleChildScrollView(child: YourVideosRail())));
+    await tap(find.byTooltip('Remove from recent').first);
+    expect(find.text('Video c'), findsNothing);
+    expect(find.text('Video b'), findsOneWidget);
+
+    await tap(find.byTooltip('Remove all'));
+    await tap(find.text('Cancel'));
+    expect(MediaLibrary.instance.recent, hasLength(2));
+
+    await tap(find.byTooltip('Remove all'));
+    await tap(find.widgetWithText(FilledButton, 'Remove all'));
+    expect(MediaLibrary.instance.recent, isEmpty);
+    expect(find.text('Open file'), findsOneWidget);
+  });
+
   testWidgets('splash mark sits exactly where the native one is',
       (tester) async {
     await _pump(tester, const SplashScreen());

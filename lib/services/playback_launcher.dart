@@ -37,7 +37,8 @@ class PlaybackLauncher {
     }
 
     if (mode == PlayerMode.embed) {
-      await openEmbed(context, data: data, season: season, episode: episode);
+      await openEmbed(context,
+          data: data, season: season, episode: episode, airDate: airDate);
       return;
     }
 
@@ -62,6 +63,7 @@ class PlaybackLauncher {
     int? season,
     int? episode,
     String? serverId,
+    String? airDate,
   }) async {
     if (!EmbedPlayerPage.isSupported) {
       final url = EmbedPlayerPage.buildUrl(data,
@@ -82,6 +84,7 @@ class PlaybackLauncher {
         season: season,
         episode: episode,
         serverId: serverId,
+        airDate: airDate,
       ),
     ));
   }

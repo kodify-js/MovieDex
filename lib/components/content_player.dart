@@ -28,6 +28,7 @@ import 'package:moviedex/api/class/server_class.dart';
 import 'package:moviedex/api/class/source_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
 import 'package:moviedex/components/episode_list_player.dart';
+import 'package:moviedex/pages/embed_player_page.dart';
 import 'package:moviedex/pages/local_player_page.dart'
     show PlayerControls, PlayerHud;
 import 'package:moviedex/utils/app_icons.dart';
@@ -36,6 +37,7 @@ import 'package:video_player/video_player.dart';
 import 'package:flutter/services.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/components/next_episode_button.dart';
+import 'package:moviedex/services/m3u_playlist.dart';
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/system_media_playback.dart';
 import 'package:moviedex/utils/orientation.dart';
@@ -85,6 +87,12 @@ class ContentPlayer extends StatefulWidget {
   final ValueChanged<int>? onPlaybackReady;
   final int currentServerIndex;
 
+  /// Where to start instead of the saved position.
+  final Duration? startPosition;
+
+  /// Continues in the web player from the given position.
+  final ValueChanged<Duration?>? onUseWebPlayer;
+
   const ContentPlayer({
     super.key,
     required this.data,
@@ -104,6 +112,8 @@ class ContentPlayer extends StatefulWidget {
     this.onActiveServerReset,
     this.onPlaybackReady,
     required this.currentServerIndex,
+    this.startPosition,
+    this.onUseWebPlayer,
   });
 
   @override
@@ -465,7 +475,7 @@ class _ContentPlayerState extends State<ContentPlayer>
       );
       final headers = stream.headersFor(url);
       final uri = Uri.parse(url);
-      final format = uri.path.toLowerCase().endsWith('.m3u8') ||
+      final format = M3uPlaylist.hasExtension(uri) ||
               stream.formatHint == VideoFormat.hls
           ? VideoFormat.hls
           : VideoFormat.other;
@@ -506,7 +516,8 @@ class _ContentPlayerState extends State<ContentPlayer>
       );
 
       if (!mounted || !identical(_controller, controller)) return;
-      if (_hasStartedPlayback) startPosition ??= _position;
+      startPosition ??=
+          _hasStartedPlayback ? _position : widget.startPosition;
       if (startPosition == null &&
           !_hasStartedPlayback &&
           (widget.resumeFromProgress ||
@@ -1196,6 +1207,15 @@ class _ContentPlayerState extends State<ContentPlayer>
     });
   }
 
+  void _useWebPlayer() {
+    // The browser opens next to the app on some platforms, so stop here.
+    unawaited(_controller?.pause());
+    WakelockPlus.disable();
+    setState(() => _isSettingsVisible = false);
+    widget.onUseWebPlayer!(
+        _hasStartedPlayback ? _position : widget.startPosition);
+  }
+
   void _toggleEpisodesMenu() {
     if (_isEpisodesVisible) {
       _closeEpisodes();
@@ -1463,22 +1483,26 @@ class _ContentPlayerState extends State<ContentPlayer>
                     ),
                     onPressed: _handleSettingsBack,
                   ),
-                  Text(
-                    _settingsPage == 'main'
-                        ? 'Playback options'
-                        : _settingsPage == 'quality'
-                            ? 'Quality'
-                            : _settingsPage == 'language'
-                                ? 'Language'
-                                : _settingsPage == 'subtitles'
-                                    ? 'Subtitles'
-                                    : _settingsPage == 'servers'
-                                        ? 'Servers'
-                                        : 'Speed',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      _settingsPage == 'main'
+                          ? 'Playback options'
+                          : _settingsPage == 'quality'
+                              ? 'Quality'
+                              : _settingsPage == 'language'
+                                  ? 'Language'
+                                  : _settingsPage == 'subtitles'
+                                      ? 'Subtitles'
+                                      : _settingsPage == 'servers'
+                                          ? 'Servers'
+                                          : 'Speed',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -1488,8 +1512,8 @@ class _ContentPlayerState extends State<ContentPlayer>
               child: SingleChildScrollView(
                 child: _settingsPage == 'main'
                     ? Column(
-                        children: settingElements
-                            .map(
+                        children: [
+                          ...settingElements.map(
                               (element) => ListTile(
                                 onTap: () =>
                                     _showSettingsOptions(element.toLowerCase()),
@@ -1540,8 +1564,20 @@ class _ContentPlayerState extends State<ContentPlayer>
                                   ),
                                 ),
                               ),
-                            )
-                            .toList(),
+                            ),
+                          if (widget.onUseWebPlayer != null)
+                            ListTile(
+                              onTap: _useWebPlayer,
+                              title: Text(
+                                EmbedPlayerPage.isSupported
+                                    ? 'Use web player'
+                                    : 'Use web player in browser',
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              trailing: const Icon(AppIcons.language,
+                                  size: 20, color: Colors.white),
+                            ),
+                        ],
                       )
                     : Column(
                         children: _settingsPage == 'servers' &&

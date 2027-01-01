@@ -27,6 +27,9 @@ class WatchPage extends StatefulWidget {
   final int? providerIndex;
   final String? airDate;
   final bool resumeFromProgress;
+
+  /// Where to start instead of the saved position.
+  final Duration? startAt;
   const WatchPage({
     super.key,
     required this.data,
@@ -37,6 +40,7 @@ class WatchPage extends StatefulWidget {
     this.airDate,
     this.resumeFromProgress = false,
     this.providerIndex = 0,
+    this.startAt,
   });
 
   @override
@@ -60,6 +64,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   List<String> _addedSub = [];
   List<SubtitleClass>? subtitles;
   List<ServerClass> servers = [];
+
+  /// Applies until the first video has started.
+  late Duration? _startAt = widget.startAt;
+
+  /// Another player is taking over this page's place.
+  bool _switching = false;
 
   void getStream() async {
     try {
@@ -392,6 +402,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     setState(() {
       isLoading = true;
       isError = false;
+      _startAt = null;
       currentEpisodeNumber = episode.episode;
       currentSeasonNumber = episode.season;
       episodes = _seasonEpisodes[episode.season];
@@ -524,13 +535,16 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     textEditingController.dispose();
 
-    // Restore system UI and the app-wide orientation policy.
-    restoreUiAfterPlayer();
+    // Restore system UI and the app-wide orientation policy, unless the next
+    // player has already set them up for itself.
+    if (!_switching) restoreUiAfterPlayer();
     super.dispose();
   }
 
-  /// Replaces this page with the web (embed) player for the same content.
-  Future<void> _openWebPlayer() async {
+  /// Replaces this page with the web (embed) player for the same content,
+  /// continuing at [position].
+  Future<void> _openWebPlayer([Duration? position]) async {
+    if (_switching) return;
     final isTv = widget.data.type == ContentType.tv.value;
     final season = isTv ? (currentSeasonNumber ?? 1) : null;
     final episode = isTv ? (currentEpisodeNumber ?? 1) : null;
@@ -539,7 +553,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           widget.data,
           season: season,
           episode: episode,
-          accent: Theme.of(context).colorScheme.primary));
+          accent: Theme.of(context).colorScheme.primary,
+          startAt: position));
       if (!ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open the browser')),
@@ -547,12 +562,18 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       }
       return;
     }
+    // Close the native player first: it releases the wake lock that the web
+    // player is about to take.
+    setState(() => _switching = true);
+    await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => EmbedPlayerPage(
         data: widget.data,
         season: season,
         episode: episode,
+        airDate: widget.airDate,
+        startAt: position,
       ),
     ));
   }
@@ -570,7 +591,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       onRetry: _retry,
       actions: [
         OutlinedButton(
-          onPressed: _openWebPlayer,
+          onPressed: () => _openWebPlayer(_startAt),
           child: const Text('Use web player'),
         ),
       ],
@@ -581,7 +602,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: _stream.isNotEmpty && !isLoading && !isError
+      body: _stream.isNotEmpty && !isLoading && !isError && !_switching
           ? SizedBox(
               width: double.infinity,
               height: double.infinity,
@@ -606,7 +627,10 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                 servers: servers,
                 onServerChanged: _handleServerChanged,
                 onActiveServerReset: _resetActiveServers,
+                startPosition: _startAt,
+                onUseWebPlayer: _openWebPlayer,
                 onPlaybackReady: (index) {
+                  _startAt = null;
                   if (index == _providerIndex && index < servers.length) {
                     final name = servers[index].name;
                     // Shonen always goes first, so keep the best fallback.

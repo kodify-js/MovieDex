@@ -22,13 +22,20 @@ class MediaItem {
   /// Subtitle file the user chose for this video.
   final String? subtitle;
 
+  /// A link to a list of videos, not a video itself.
+  final bool isPlaylist;
+
   const MediaItem({
     required this.uri,
     required this.title,
     this.poster,
     this.duration,
     this.subtitle,
+    this.isPlaylist = false,
   });
+
+  MediaItem asPlaylist() =>
+      MediaItem(uri: uri, title: title, poster: poster, isPlaylist: true);
 
   MediaItem withDuration(Duration value) => MediaItem(
       uri: uri,
@@ -53,6 +60,7 @@ class MediaItem {
         if (poster != null) 'poster': poster,
         if (duration != null) 'duration': duration!.inMilliseconds,
         if (subtitle != null) 'subtitle': subtitle,
+        if (isPlaylist) 'playlist': true,
       };
 
   static MediaItem? tryParse(Object? raw) {
@@ -66,6 +74,7 @@ class MediaItem {
       poster: poster is String ? poster : null,
       duration: duration is int ? Duration(milliseconds: duration) : null,
       subtitle: subtitle is String ? subtitle : null,
+      isPlaylist: raw['playlist'] == true,
     );
   }
 

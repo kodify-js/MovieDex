@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/pages/local_player_page.dart';
+import 'package:moviedex/pages/settings/settings_widgets.dart';
 import 'package:moviedex/services/media_library.dart';
 import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/widgets/glass.dart';
@@ -24,6 +25,19 @@ class MediaActions extends StatelessWidget {
     final item = await showDialog<MediaItem>(
         context: context, builder: (_) => const _LinkDialog());
     if (item != null && context.mounted) await openMedia(context, [item]);
+  }
+
+  /// Empties the list of recent videos after asking.
+  static Future<void> removeAll(BuildContext context) async {
+    final confirmed = await showSettingsConfirmDialog(
+      context,
+      title: 'Remove all your videos?',
+      message: 'This empties the list and forgets where you stopped watching. '
+          'The video files themselves are not deleted.',
+      confirmLabel: 'Remove all',
+      destructive: true,
+    );
+    if (confirmed) await MediaLibrary.instance.clear();
   }
 
   @override
@@ -102,7 +116,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                     if (_error != null) setState(() => _error = null);
                   },
                   decoration: InputDecoration(
-                    labelText: 'HLS, DASH or MP4 address',
+                    labelText: 'HLS, DASH, MP4 or M3U playlist address',
                     hintText: 'https://',
                     errorText: _error,
                     errorMaxLines: 2,

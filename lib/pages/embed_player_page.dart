@@ -16,6 +16,7 @@ import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/embed/embed_bridge.dart';
 import 'package:moviedex/api/embed/embed_servers.dart';
+import 'package:moviedex/pages/watch_page.dart';
 import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/services/settings_service.dart';
@@ -37,12 +38,20 @@ class EmbedPlayerPage extends StatefulWidget {
   /// Embed server id; defaults to the server chosen in settings.
   final String? serverId;
 
+  /// Passed on when switching to the native player.
+  final String? airDate;
+
+  /// Where to start instead of the saved position.
+  final Duration? startAt;
+
   const EmbedPlayerPage({
     super.key,
     required this.data,
     this.season,
     this.episode,
     this.serverId,
+    this.airDate,
+    this.startAt,
   });
 
   /// Whether the in-app web player works on this platform.
@@ -142,6 +151,12 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   /// Where the page being loaded should start.
   Duration? _startAt;
 
+  /// Position handed over by the native player, for the first episode only.
+  late Duration? _handedOver = widget.startAt;
+
+  /// The native player is taking over this page's place.
+  bool _switching = false;
+
   /// Last known position in the current movie or episode.
   Duration? _position;
   Duration? _duration;
@@ -202,14 +217,15 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     _hideTimer?.cancel();
     unawaited(_saveProgress(flush: true));
     if (EmbedPlayerPage.isSupported) {
-      WakelockPlus.disable().catchError((_) {});
+      if (!_switching) WakelockPlus.disable().catchError((_) {});
       // Stop any audio still playing in the page.
       try {
         _controller
             ?.loadHtmlString('<html><body></body></html>')
             .catchError((Object _) {});
       } catch (_) {}
-      restoreUiAfterPlayer();
+      // The native player has already set these up for itself.
+      if (!_switching) restoreUiAfterPlayer();
     }
     super.dispose();
   }
@@ -383,6 +399,7 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
       final finished = duration != null && position >= duration * 0.95;
       return finished ? null : position;
     }
+    if (_handedOver != null) return _handedOver;
     if (!SettingsService.instance.resumePlayback) return null;
     return WatchHistoryService.instance
         .resumePosition(widget.data, season: _season, episode: _episode);
@@ -443,6 +460,7 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   }
 
   void _resetProgress() {
+    _handedOver = null;
     _position = null;
     _duration = null;
     _savedPosition = null;
@@ -776,6 +794,28 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     return '${widget.data.title} · S${s}E$e';
   }
 
+  /// Continues in the native player from the same place.
+  void _useNativePlayer() {
+    if (_switching) return;
+    _switching = true;
+    if (EmbedPlayerPage.isSupported) {
+      unawaited(_saveProgress(flush: true));
+      WakelockPlus.disable().catchError((_) {});
+    }
+    final episode =
+        _episodes?.where((item) => item.episode == _episode).firstOrNull;
+    Navigator.of(context).pushReplacement(MaterialPageRoute(
+      builder: (_) => WatchPage(
+        data: widget.data,
+        seasonNumber: _season,
+        episodeNumber: _episode,
+        airDate: widget.airDate,
+        title: episode?.name ?? widget.data.title,
+        startAt: _position ?? _handedOver,
+      ),
+    ));
+  }
+
   void _handleBack() {
     if (_customWidget != null) {
       _hideCustomWidget?.call();
@@ -924,6 +964,12 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
                           style: const TextStyle(color: Colors.white)),
                     ),
                     IconButton(
+                      tooltip: 'Use native player',
+                      icon: const Icon(Icons.play_circle_outline,
+                          color: Colors.white),
+                      onPressed: _useNativePlayer,
+                    ),
+                    IconButton(
                       tooltip: 'Reload',
                       icon: const Icon(Icons.refresh, color: Colors.white),
                       onPressed: () {
@@ -1012,6 +1058,11 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
                   onPressed: _load,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Retry'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _useNativePlayer,
+                  icon: const Icon(Icons.play_circle_outline),
+                  label: const Text('Use native player'),
                 ),
               ],
             ),

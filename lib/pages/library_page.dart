@@ -41,6 +41,16 @@ class _LibraryPageState extends State<LibraryPage> {
           title: 'Library',
           actions: [
             if (_section == 0) ...[
+              ListenableBuilder(
+                listenable: MediaLibrary.instance,
+                builder: (context, _) => MediaLibrary.instance.recent.isEmpty
+                    ? const SizedBox.shrink()
+                    : GlassIconButton(
+                        icon: AppIcons.delete,
+                        tooltip: 'Remove all',
+                        onPressed: () => MediaActions.removeAll(context),
+                      ),
+              ),
               GlassIconButton(
                 icon: AppIcons.link,
                 tooltip: 'Open link',

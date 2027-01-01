@@ -1,263 +1,114 @@
-# MovieDex - Open Source Movie Streaming App
+<h1 align="center">MovieDex</h1>
+
+![MovieDex cover showing the current logo alongside Home, title details, and Discover on mobile](.github/images/moviedex-cover.webp)
 
 <p align="center">
-  <img src="assets/images/screenshot-1.jpg" alt="MovieDex">
+  Discover movies, TV shows, and anime. Save what interests you, pick up where you left off, and take downloads offline.
 </p>
 
-MovieDex is a Flutter-based movie and TV show streaming application that provides a beautiful user interface and rich features for streaming enthusiasts.
+<p align="center">
+  <a href="https://github.com/kodify-js/MovieDex/releases">Download</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-## Features
+MovieDex is an open-source Flutter app for browsing and watching movies, shows, and anime. It adapts to phones, tablets, and desktops. Your watchlist and viewing progress are stored locally, with optional Appwrite sync.
 
-- 🎬 Movie & TV show streaming with multiple servers and automatic fallback
-- 🌐 **Web (embed) player** – an in-app WebView player (VidRift, Vidy, VidZee) with a server switcher, resume, Continue Watching and pop-up/redirect blocking; works when native stream extraction fails
-- 🎞️ **Trailers** – watch a title's trailers and teasers from its details page
-- ⬇️ **Offline downloads** – persistent queue, pause/resume (even after a restart), parallel segment downloads, AES-128 HLS, Wi-Fi only mode, built-in offline player
-- 🔍 Search with filters, watchlist, watch history and continue watching
-- 🧭 **Explore** – find something to watch without a name: combine genres and themes (Action + Rom-com) with year, rating, length, language and sorting
-- 🌸 **Anime mode** – an "Anime" switch on Home and Discover that limits browsing and search to anime
-- 📱 Responsive layouts for phones, foldables, tablets and desktop (bottom bar / navigation rail, adaptive grids, two-pane settings)
-- ✨ Smooth animations with a "Reduce motion" option
-- ⚙️ Extensive settings: default player, seek duration, playback speed, subtitles style, download location/quality/connections, text size, start-up tab and more
-- 🌙 Dark / AMOLED theme with custom accent colour and fonts
-- 🔐 Optional account + cloud sync (Appwrite)
-- 🌐 Proxy support
+## What you can do
+
+- **Find something to watch.** Browse trending titles, use Explore to combine genres with year, rating, runtime, and language filters, or turn on Anime mode for anime-focused browsing and search.
+- **Watch and resume.** Open trailers from title details, switch streaming servers, and pick up a movie or episode from Continue Watching. Use Library to open a local video or paste a media link.
+- **Watch offline.** Queue downloads, pause and resume them across restarts, and play completed downloads from Library. Choose a storage location and enable Wi-Fi-only downloads in Settings.
+- **Set up playback your way.** Change subtitle styling, seek intervals, playback speed, and the default player. Customize the interface with an AMOLED theme, a custom accent, larger text, or reduced motion.
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td align="center">
-        <img src="assets/images/screenshot-2.jpg" width="200px;" alt=""/>
-    </td>
-    <td align="center">
-        <img src="assets/images/screenshot-3.jpeg" width="200px;" alt=""/>
-    </td>
-    <td align="center">
-        <img src="assets/images/screenshot-4.jpeg" width="200px;" alt=""/>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-        <img src="assets/images/screenshot-5.jpeg" width="200px;" alt=""/>
-    </td>
-    <td align="center">
-        <img src="assets/images/screenshot-6.jpeg" width="200px;" alt=""/>
-    </td>
-    <td align="center">
-        <img src="assets/images/screenshot-8.jpeg" width="200px;" alt=""/>
-    </td>
-  </tr>
-</table>
+### Mobile
 
-## Desktop Screenshots
+| Home | Title details | Explore |
+| :---: | :---: | :---: |
+| ![Mobile Home with a featured film and the bottom navigation](.github/images/moviedex-mobile-home.webp) | ![Title details with a synopsis and playback and download controls](.github/images/moviedex-mobile-details.webp) | ![Discover in Explore mode with an Adventure filter and a poster grid](.github/images/moviedex-mobile-explore.webp) |
 
-<table>
-  <tr>
-    <td align="center">
-        <img src="assets/images/desktop-screenshot-1.png" alt="Desktop Home"/>
-    </td>
-  <tr>
-    <td align="center">
-        <img src="assets/images/desktop-screenshot-2.png" alt="Desktop Player"/>
-    </td>
-  </tr>
-</table>
+| Downloads | My List | Settings |
+| :---: | :---: | :---: |
+| ![Active, paused, and completed downloads in Library](.github/images/moviedex-mobile-downloads.webp) | ![Saved titles under My List in Library](.github/images/moviedex-mobile-watchlist.webp) | ![Mobile playback settings with player, resume, and seek controls](.github/images/moviedex-mobile-settings.webp) |
 
-## Setup Instructions
+### Desktop
 
-### Prerequisites
-- Flutter SDK 3.27+ (stable channel)
-- Android Studio / Xcode / VS Code
-- A free [TMDB API key](https://www.themoviedb.org/settings/api)
+![MovieDex on desktop showing a featured film and the Top movies today collection](.github/images/moviedex-desktop.webp)
 
-### Build & run
+| Library | Video player |
+| :---: | :---: |
+| ![Desktop Library with recent videos and controls for opening files and links](.github/images/moviedex-desktop-library.webp) | ![Desktop video player with playback controls and the Up Next queue](.github/images/moviedex-desktop-player.webp) |
+
+The screenshots show MovieDex with fictional titles and sample artwork.
+
+## Build from source
+
+Use Flutter 3.50 on the stable channel, the toolchain for your target platform, and a [TMDB API key](https://www.themoviedb.org/settings/api) for catalog access.
 
 ```bash
 git clone https://github.com/kodify-js/MovieDex.git
 cd MovieDex
 flutter pub get
+```
 
-# Configure keys (never commit env.json – it is git-ignored)
-cp env.example.json env.json   # then put your TMDB key in it
+Create an `env.json` file in the repository root and replace the placeholder with your TMDB API key.
+
+```json
+{
+  "TMDB_API_KEY": "YOUR_TMDB_API_KEY"
+}
+```
+
+```bash
 flutter run --dart-define-from-file=env.json
 ```
 
-Secrets are read at build time with `--dart-define`, so there is nothing to
-edit in `lib/api/secrets.dart`. Only `TMDB_API_KEY` is required.
+Git ignores `env.json`. Flutter reads these values at build time and embeds them in the client, so keep server credentials out of this file.
 
-### Linux package
-
-```bash
-scripts/package_linux.sh   # build/linux/MovieDex-<version>-linux-<arch>.tar.gz
-```
-
-Unpack the archive and run `./install.sh` to add MovieDex to your app menu
-(no root needed), or start `./moviedex` directly. `./install.sh --uninstall`
-removes it. The keys in `env.json` are compiled into the app.
-
-### Optional: accounts & cloud sync (Appwrite)
-
-1. Create a project in the [Appwrite Console](https://cloud.appwrite.io/). Add a
-   Flutter platform with the package name `com.kodify.moviedex` and enable
-   Email/Password auth.
-2. Create a server API key in the new project with `databases.read`,
-   `databases.write`, `tables.read`, `tables.write`, `columns.read`,
-   `columns.write`, `indexes.read`, and `indexes.write`.
-   Run the setup script with the **new** project's API
-   endpoint and project ID. The script prompts for the key or reads
-   `APPWRITE_API_KEY` from the shell environment.
-
-   ```bash
-   python3 scripts/setup_appwrite.py \
-     --endpoint 'https://<REGION>.cloud.appwrite.io/v1' \
-     --project-id '<NEW_PROJECT_ID>'
-   ```
-
-3. Copy the printed fields into your existing `env.json`, keeping your TMDB
-   config, then rebuild with `--dart-define-from-file=env.json`. Keep the server
-   key out of `env.json` because that file is used to build the client.
-
-The script creates the `moviedex` database and the `watch_history`,
-`user_list`, and `continue_watching` tables with a `user_id` index on each. Signed-in users can create
-rows, and row-level permissions keep client-created rows private to their
-creator. Rerun the script with the same arguments to finish a partial setup.
-For an existing project, rerun it against your current project and database to
-add the Continue Watching table. Updated clients use `continue_watching` by
-default. Set `APPWRITE_CONTINUE_WATCHING_COLLECTION` only if your table has a
-different ID. Native playback progress syncs when signed in with sync enabled.
-Use `--database-id` if you want a different database ID. See the
-[Appwrite API key scopes](https://appwrite.io/docs/partners/project/api-keys#scopes)
-and [table permissions](https://appwrite.io/docs/products/databases/tablesdb/permissions).
-
-If database creation returns 401 or 403, check that the server key has
-`databases.write` and belongs to the project whose ID and API endpoint you
-passed. A rerun also needs `databases.read` to check the existing database.
-For a self-hosted endpoint returning a generic 403, check whether the
-reverse proxy or access policy allows the request and forwards
-`X-Appwrite-Project` and `X-Appwrite-Key`.
-
-[Cloudflare error 1010](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/)
-means the edge blocked the client. The script identifies itself as
-`MovieDex-Appwrite-Setup/1.0`. If the error persists, ask the host administrator
-to allow API requests to the Appwrite endpoint or provide an approved endpoint.
-
-Without these values the app works fully offline and simply hides sync.
-
-### Development
+### Package for Linux
 
 ```bash
-flutter analyze          # static analysis (CI fails on errors)
-flutter test             # unit tests (downloads, HLS parser, embed servers)
-dart run build_runner build --delete-conflicting-outputs   # regenerate Hive adapters
+./scripts/package_linux.sh
 ```
 
-CI (`.github/workflows/ci.yml`) runs analysis, tests and a debug APK build on
-every pull request.
+The script writes `build/linux/MovieDex-<version>-linux-<arch>.tar.gz`. Extract the archive and run `./moviedex` directly, or run `./install.sh` from the extracted folder to add MovieDex to your app menu. Use `./install.sh --uninstall` to remove the app menu installation.
 
-### Downloads – where are files stored?
+### Optional account sync
 
-* **Android:** `Download/MovieDex` by default. On Android 11+ this needs no
-  storage permission. If the folder isn't writable, MovieDex asks for access
-  or falls back to its app folder (`Android/data/com.kodify.moviedex/files`).
-  You can change the location in *Settings › Downloads*.
-* **iOS:** the app's Documents folder.
-* **Desktop:** `~/Downloads/MovieDex`.
+MovieDex runs without an account. To enable sign-in and sync across devices, create an [Appwrite project](https://cloud.appwrite.io/) and enable Email/Password authentication. Register your target platform using the application identifier for your build (`com.kodify.moviedex` on Android).
 
-### Keyboard shortcuts (video players)
+Create a server API key for the project with these scopes: `databases.read`, `databases.write`, `tables.read`, `tables.write`, `columns.read`, `columns.write`, `indexes.read`, and `indexes.write`.
 
-| Key | Action |
-| --- | --- |
-| `Space` / `K` | Play or pause |
-| `←` / `→` | Skip back / forward (step set in *Settings › Playback*) |
-| `0` – `9` | Jump to 0% – 90% |
-| `↑` / `↓` | Volume |
-| `M` | Mute |
-| `F` | Fullscreen |
-| `C` | Subtitles on or off |
-| `<` / `>` | Slower / faster |
-| `P` / `N` | Previous / next episode or video |
-| `E` | Episodes or queue |
-| `L` | Lock or unlock controls |
-| `Esc` | Close menu, exit fullscreen |
-| `?` | Show this list in the app |
-
-### Known limitations
-
-* HLS downloads are saved as MPEG-TS data in an `.mp4` file. The in-app
-  player (Android/ExoPlayer) and most desktop players handle this; some
-  strict players (e.g. iOS Files preview) may not.
-* DRM-protected streams (SAMPLE-AES / FairPlay / Widevine) cannot be downloaded.
-* The web (embed) player needs Android, iOS or macOS; on Windows/Linux it
-  opens the embed page in your browser.
-* Embed servers are third-party sites whose availability changes; you can add
-  your own URL template in *Settings › Playback*.
-
-## Contributing
-
-1. Fork the Project
-2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the Branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details
-
-## Acknowledgments
-
-- [TMDB](https://www.themoviedb.org/) for providing the movie database
-- [Flutter](https://flutter.dev/) for the amazing framework
-- [Appwrite](https://appwrite.io/) for backend services
-
-## Support
-
-If you find this project helpful, please give it a ⭐️!
-
-For help getting started with Flutter development, view the
-[online documentation](https://flutter.dev/docs), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-
-## Contributors
-
-### Core Team
-
-- **[KodifyJs](https://github.com/kodify-js)** - *Project Lead*
-  - Core architecture
-  - Video player implementation
-  - Content providers
-
-### Contributors
-
-
-<a href="https://github.com/Kodify-js/Moviedex/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Kodify-js/Moviedex" />
-</a>
-
-
-## Project Structure
-
-Key features and their locations:
-
-```
-lib/
-├── api/              # API and data layer
-├── components/       # Reusable UI components
-├── pages/           # Application screens
-├── providers/       # State management
-├── services/        # Business logic
-└── utils/          # Helper functions (responsive breakpoints, orientation)
+```bash
+python3 scripts/setup_appwrite.py \
+  --endpoint 'https://<REGION>.cloud.appwrite.io/v1' \
+  --project-id '<PROJECT_ID>'
 ```
 
-### Key Files
+The script prompts for the server API key or reads `APPWRITE_API_KEY` from the shell environment. It provisions the `moviedex` database and three tables for watch history, saved titles, and Continue Watching, with per-user row permissions. Merge the client configuration it prints into `env.json` and rebuild.
 
-- `lib/api/contentproviders/` - Streaming source implementations
-- `lib/components/content_player.dart` - Video player component
-- `lib/services/watch_history_service.dart` - History tracking
-- `lib/services/appwrite_service.dart` - Authentication
-- `lib/services/cache_service.dart` - Local caching
+For an existing setup, rerun the script against the same project and database to provision any missing tables. Pass `--database-id` if you use a custom database ID. If setup returns 401 or 403, check that the key belongs to the project at the supplied endpoint and has all eight scopes. For a self-hosted server behind a reverse proxy, check that it forwards the `X-Appwrite-Project` and `X-Appwrite-Key` headers.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed project structure and contribution guidelines.
+## Playback and downloads
 
-### DMCA disclaimer
-The developers of this application do not have any affiliation with the content available in the app. It collects content from sources that are freely available through any web browser.
+- The in-app embed player runs on Android, iOS, and macOS. On Windows and Linux, embed links open in the browser. Server availability depends on the provider.
+- The default download folder is `Download/MovieDex` on Android, `Downloads` inside the app’s Documents folder on iOS, and `MovieDex` inside the system Downloads folder on desktop. Android may fall back to app storage if the public folder is unavailable.
+- Some HLS downloads use MPEG-TS data in an `.mp4` file, which may require MovieDex’s built-in player. Downloads require a supported stream.
+- Press `?` in the video player to see keyboard shortcuts. Use `Space` or `K` to play or pause, the arrow keys to seek or adjust volume, and `F` for fullscreen.
+
+## Development
+
+```bash
+flutter analyze --no-fatal-infos --no-fatal-warnings
+flutter test
+```
+
+When you change Hive models, regenerate their adapters with `dart run build_runner build --delete-conflicting-outputs`. The [CI workflow](.github/workflows/ci.yml) runs analysis and tests, then builds a debug Android APK.
+
+Read the [contribution guide](CONTRIBUTING.md) before opening a pull request. Report bugs and feature requests in [GitHub Issues](https://github.com/kodify-js/MovieDex/issues).
+
+## License and credits
+
+MovieDex is released under the [MIT License](LICENSE). It uses [Flutter](https://flutter.dev/), [TMDB](https://www.themoviedb.org/) for catalog metadata, and [Appwrite](https://appwrite.io/) for optional account sync. Streaming sources are operated by third parties.
