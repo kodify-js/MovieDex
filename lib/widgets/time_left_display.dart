@@ -32,39 +32,42 @@ class _TimeLeftDisplayState extends State<TimeLeftDisplay> {
   }
 
   void _startTimer() {
-    // Update immediately
-    _updateTimeLeft();
-    
+    // Compute immediately (no setState: we're still in initState).
+    _timeLeft = _format(widget.endTime.difference(DateTime.now()));
+    if (widget.endTime.isBefore(DateTime.now())) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onComplete?.call();
+      });
+      return;
+    }
+
     // Then update every second
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       _updateTimeLeft();
     });
   }
 
-  void _updateTimeLeft() {
-    final now = DateTime.now();
-    final difference = widget.endTime.difference(now);
-    
-    if (difference.isNegative) {
-      setState(() => _timeLeft = '0s');
-      _timer?.cancel();
-      widget.onComplete?.call();
-      return;
-    }
-
+  static String _format(Duration difference) {
+    if (difference.isNegative) return '0s';
     final hours = difference.inHours;
     final minutes = difference.inMinutes.remainder(60);
     final seconds = difference.inSeconds.remainder(60);
+    if (hours > 0) return '${hours}h ${minutes}m ${seconds}s';
+    if (minutes > 0) return '${minutes}m ${seconds}s';
+    return '${seconds}s';
+  }
 
-    setState(() {
-      if (hours > 0) {
-        _timeLeft = '${hours}h ${minutes}m ${seconds}s';
-      } else if (minutes > 0) {
-        _timeLeft = '${minutes}m ${seconds}s';
-      } else {
-        _timeLeft = '${seconds}s';
-      }
-    });
+  void _updateTimeLeft() {
+    if (!mounted) {
+      _timer?.cancel();
+      return;
+    }
+    final difference = widget.endTime.difference(DateTime.now());
+    setState(() => _timeLeft = _format(difference));
+    if (difference.isNegative) {
+      _timer?.cancel();
+      widget.onComplete?.call();
+    }
   }
 
   @override

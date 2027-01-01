@@ -16,6 +16,9 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 /// Manages HTTP proxy configuration and validation
 class ProxyService {
+  static const defaultProxy =
+      'https://hilarious-rugelach-6767a8.netlify.app/?destination=';
+
   static ProxyService? _instance;
 
   /// Returns singleton instance of ProxyService
@@ -26,13 +29,14 @@ class ProxyService {
 
   ProxyService._();
 
-  /// Returns currently active proxy URL if enabled, null otherwise
-  String? get activeProxy {
+  /// Returns the configured custom proxy or the default relay.
+  String? get activeProxy => proxyWithFallback(defaultProxy);
+
+  String? proxyWithFallback(String fallback) {
+    if (!Hive.isBoxOpen('settings')) return fallback;
     final settings = Hive.box('settings');
     final useCustomProxy = settings.get('useCustomProxy', defaultValue: false);
-    return useCustomProxy
-        ? settings.get('proxyUrl')
-        : "https://hilarious-rugelach-6767a8.netlify.app/?destination=";
+    return useCustomProxy ? settings.get('proxyUrl') : fallback;
   }
 
   /// Validates proxy URL by attempting a test connection

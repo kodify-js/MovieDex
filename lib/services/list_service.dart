@@ -17,13 +17,10 @@ import 'package:moviedex/services/appwrite_service.dart';
 import 'package:appwrite/appwrite.dart';
 /// Manages user's content lists with sync capabilities
 class ListService {
-  static const String _listBoxName = 'my_list';
+  static const String boxName = 'my_list';
   Box<ListItem>? _listBox; // Change to nullable
   static ListService? _instance;
   bool _isInitialized = false;
-
-  // Add cache for list items
-  List<ListItem>? _cachedList;
 
   static ListService get instance {
     _instance ??= ListService._();
@@ -36,7 +33,7 @@ class ListService {
     if (!_isInitialized) {
       try {
         await Hive.initFlutter();
-        _listBox = await Hive.openBox<ListItem>(_listBoxName);
+        _listBox = await Hive.openBox<ListItem>(boxName);
         _isInitialized = true;
       } catch (e) {
         print('Error initializing ListService: $e');
@@ -135,8 +132,6 @@ class ListService {
         print('Error syncing list item: $e');
       }
     }
-
-    _cachedList = _listBox?.values.toList();
   }
 
   /// Removes content from user's list and syncs if enabled
@@ -162,17 +157,34 @@ class ListService {
         print('Error removing from synced list: $e');
       }
     }
+  }
 
-    // Update cache
-    _cachedList = _listBox?.values.toList();
+  /// Removes every title from the list, here and in the cloud.
+  Future<void> clearList() async {
+    await _ensureInitialized();
+    final box = _listBox;
+    if (box == null) return;
+    await box.clear();
+
+    final settingsBox = await Hive.openBox('settings');
+    final syncEnabled = settingsBox.get('syncEnabled', defaultValue: true);
+    if (syncEnabled && await AppwriteService.instance.isLoggedIn()) {
+      try {
+        final user = await AppwriteService.instance.getCurrentUser();
+        await AppwriteService.instance.deleteUserRows(
+          collectionId: AppwriteService.userListCollection,
+          userId: user.$id,
+        );
+      } catch (e) {
+        print('Error clearing synced list: $e');
+      }
+    }
   }
 
   List<ListItem> getList() {
     if (!_isInitialized) return [];
     
-    // Use cached list if available
-    _cachedList ??= _listBox?.values.toList() ?? [];
-    return List.from(_cachedList!)
+    return (_listBox?.values.toList() ?? [])
       ..sort((a, b) => b.addedAt.compareTo(a.addedAt));
   }
 

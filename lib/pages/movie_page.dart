@@ -1,84 +1,71 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/api.dart';
-import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/utils/utils.dart';
-import 'package:moviedex/components/carousel.dart';
-import 'package:moviedex/components/horizontal_scroll_list.dart';
-import 'package:moviedex/pages/search_page.dart';
+import 'package:moviedex/widgets/browse_view.dart';
 
-
+/// Movies tab.
 class Movie extends StatefulWidget {
-  const Movie({super.key});
+  /// Shows only anime.
+  final bool anime;
+  const Movie({super.key, this.anime = false});
   @override
   State<Movie> createState() => _MovieState();
 }
 
-class _MovieState extends State<Movie>{
-  Api api = Api();
+class _MovieState extends State<Movie> {
+  final Api api = Api();
+
+  late final List<BrowseRow> _rows = [
+    BrowseRow(
+      'Trending Movies',
+      () => api.getTrending(type: ContentType.movie.value, language: 'en'),
+      ranked: true,
+    ),
+    BrowseRow(
+      'Popular',
+      () => api.getPopular(type: ContentType.movie.value, language: 'en'),
+    ),
+    for (final genre in movieGenres)
+      BrowseRow(
+        genre['name'] as String,
+        () => api.getGenresContent(
+            type: ContentType.movie.value, id: genre['id']),
+      ),
+  ];
+
+  late final List<BrowseRow> _animeRows = [
+    BrowseRow(
+      'New anime movies',
+      () => api.getAnime(
+          type: ContentType.movie.value, chart: AnimeChart.airing),
+      ranked: true,
+    ),
+    BrowseRow(
+      'Top rated',
+      () => api.getAnime(
+          type: ContentType.movie.value, chart: AnimeChart.topRated),
+    ),
+    for (final genre in animeMovieGenres)
+      BrowseRow(
+        genre.name,
+        () => api.getAnime(type: ContentType.movie.value, genre: genre.id),
+      ),
+  ];
 
   @override
-  Widget build(BuildContext context){
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("MovieDex",style: TextStyle(
-          fontWeight: FontWeight.bold,
-        ),
-        ),
-        actions: [
-          IconButton(onPressed: (){
-            Navigator.of(context).push(MaterialPageRoute(builder: (context) => const SearchPage()));
-          }, icon: Icon(Icons.search)),
-        ],
-      ),
-      body: FutureBuilder<List<Contentclass>>(
-        future: api.getPopular(type: ContentType.movie.value ,language: "en"),
-        builder: (context,snapshot) {
-          if(snapshot.connectionState == ConnectionState.waiting){
-            return const Center(
-              child: CircularProgressIndicator.adaptive(),
-            );
-          }
-          if(snapshot.hasError){
-            return Center(
-              child: Text(snapshot.error.toString(),style: TextStyle(fontSize: 24,fontWeight: FontWeight.bold),),
-            );
-          }
-          final data = snapshot.data!;
-          return SingleChildScrollView(
-            scrollDirection: Axis.vertical,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // main card
-                Carousel(data: data),
-                // Trending Movies
-                HorizontalScrollList(
-                  title: "Trending Movies",
-                  fetchMovies: () => api.getTrending(type: ContentType.movie.value, language: "en"),
-                  showNumber: true,
-                ),
-                // Categories
-                Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Column(
-                    children: [
-                      ListView.builder(
-                    shrinkWrap: true,
-                    physics: NeverScrollableScrollPhysics(), // Disable ListView scrolling
-                    itemCount: movieGenres.length,
-                    itemBuilder: (context, index) {
-                      return HorizontalScrollList(title: movieGenres[index]['name'], fetchMovies: () => api.getGenresContent(type: ContentType.movie.value, id: movieGenres[index]['id']));
-                    }
-                  ),
-                    ],
-                  )
-                )
-              ],
-            ),
-          );
-        },
-      ),
-    );
+  Widget build(BuildContext context) {
+    if (widget.anime) {
+      return BrowseView(
+        key: const ValueKey('anime'),
+        fetchFeatured: () => api.getAnime(type: ContentType.movie.value),
+        rows: _animeRows,
+      );
     }
+    return BrowseView(
+      key: const ValueKey('all'),
+      fetchFeatured: () =>
+          api.getPopular(type: ContentType.movie.value, language: 'en'),
+      rows: _rows,
+    );
+  }
 }
-

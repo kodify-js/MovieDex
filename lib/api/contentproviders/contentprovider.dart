@@ -12,19 +12,15 @@
  */
 
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:moviedex/api/contentproviders/anime_providers/gogo.dart';
-import 'package:moviedex/api/contentproviders/movie-tv_providers/Autoembed.dart';
-import 'package:moviedex/api/contentproviders/movie-tv_providers/embed.dart';
-import 'package:moviedex/api/contentproviders/movie-tv_providers/vidsrc.dart';
-import 'package:moviedex/api/contentproviders/movie-tv_providers/vidsrcsu.dart';
-import 'package:moviedex/api/contentproviders/movie-tv_providers/vidzee.dart';
+import 'package:moviedex/api/api.dart';
+import 'package:moviedex/api/class/stream_class.dart';
+import 'package:moviedex/api/contentproviders/anime_providers/shonen.dart';
 import 'package:moviedex/api/contentproviders/rive_providers/rive.dart';
-import 'package:http/http.dart' as http;
 
-abstract class Provider{
-  void getStream();
+abstract class Provider {
+  String? get name;
+  Future<List<StreamClass>> getStream();
 }
 
 /// Manages and coordinates multiple streaming providers
@@ -49,8 +45,17 @@ class ContentProvider {
 
   final String? airDate;
 
+  /// Release year of the movie or season, to tell remakes apart.
+  final int? year;
+
+  /// First release of the movie or show.
+  final String? releaseDate;
+
   final bool? isDownloadMode;
   List<Rive> riveProviders = [];
+
+  static bool isLowerPriorityRiveServer(String name) =>
+      const {'nomis', 'faya', 'faye'}.contains(name.trim().toLowerCase());
   ContentProvider(
       {required this.id,
       required this.type,
@@ -58,205 +63,57 @@ class ContentProvider {
       this.isAnime = false,
       this.episodeNumber,
       this.airDate,
+      this.year,
+      this.releaseDate,
       this.seasonNumber,
       this.animeEpisode,
       this.isDownloadMode = false});
   Future<void> loadRiveProviders() async {
     try {
-      final baseUrl = "http://scrapper.rivestream.org/api/providers";
-      final response = await http.get(Uri.parse(baseUrl));
-      final providers = jsonDecode(response.body);
-      List<Rive> riveProviders = [];
-      for (final provider in providers['data']) {
-        riveProviders.add(Rive(
-          id: id,
-          type: type,
-          episodeNumber: episodeNumber,
-          seasonNumber: seasonNumber,
-          name: provider,
-        ));
+      final response = await Rive.requestApi('/api/providers',
+          timeout: const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        throw StateError(
+            'Rive provider lookup returned HTTP ${response.statusCode}');
       }
-      this.riveProviders = riveProviders;
+      final payload = jsonDecode(response.body) as Map<String, dynamic>;
+      final names = (payload['data'] as List<dynamic>).cast<String>().toList();
+      riveProviders = [
+        for (final name in [
+          ...names.where((name) => !isLowerPriorityRiveServer(name)),
+          ...names.where(isLowerPriorityRiveServer),
+        ])
+          Rive(
+            id: id,
+            type: type,
+            episodeNumber: episodeNumber,
+            seasonNumber: seasonNumber,
+            name: name,
+          ),
+      ];
     } catch (e) {
       print("Error loading Rive providers: $e");
-      this.riveProviders = [];
+      riveProviders = [];
     }
   }
 
-  Vidsrc get vidsrc => Vidsrc(
-      id: id,
-      type: type,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber);
-  Embed get embed => Embed(
-      id: id,
-      type: type,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber);
+  /// Default server for anime.
+  late final Shonen? _shonen = isAnime == true
+      ? Shonen(
+          title: title,
+          type: type,
+          episodeNumber: episodeNumber,
+          seasonNumber: seasonNumber,
+          year: year,
+          releaseDate: releaseDate,
+          loadEpisodeOrder: () => Api()
+              .getEpisodeOrder(id: id, throughSeason: seasonNumber ?? 1),
+        )
+      : null;
 
-  VidSrcSu get vidsecsu => VidSrcSu(
-      id: id,
-      type: type,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber);
-  Autoembed get autoembed => Autoembed(
-      id: id,
-      type: type,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber);
-
-  Gogo get gogo => Gogo(
-      title: title,
-      type: type,
-      airDate: airDate,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber,
-      animeEpisodes: animeEpisode);
-
-  Vidzee get vidzee => Vidzee(
-      id: id,
-      type: type,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber);
-
-  /// List of all available providers
-  List get providers => isDownloadMode == true
-      ? isAnime == true
-          ? Platform.isWindows
-              ? [
-                  Gogo(
-                    title: title,
-                    type: type,
-                    airDate: airDate,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                    animeEpisodes: animeEpisode,
-                  ),
-                  Vidzee(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  ...this.riveProviders,
-                  VidSrcSu(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  Autoembed(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  )
-                ]
-              : [
-                  Gogo(
-                    title: title,
-                    type: type,
-                    airDate: airDate,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                    animeEpisodes: animeEpisode,
-                  ),
-                  Vidzee(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  ...this.riveProviders,
-                  VidSrcSu(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  Autoembed(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  )
-                ]
-          : Platform.isWindows
-              ? [
-                  Vidzee(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  ...this.riveProviders,
-                  VidSrcSu(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  Autoembed(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                ]
-              : [
-                  Vidzee(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  ...this.riveProviders,
-                  Vidsrc(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                  Autoembed(
-                    id: id,
-                    type: type,
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                  ),
-                ]
-      : isAnime == true
-          ? Platform.isWindows
-              ? [
-                  vidzee,
-                  gogo,
-                  ...this.riveProviders,
-                  vidsrc,
-                  vidsecsu,
-                  autoembed,
-                ]
-              : [
-                  vidzee,
-                  gogo,
-                  ...this.riveProviders,
-                  vidsrc,
-                  vidsecsu,
-                  embed,
-                  autoembed,
-                ]
-          : Platform.isWindows
-              ? [
-                  vidzee,
-                  ...this.riveProviders,
-                  vidsrc,
-                  vidsecsu,
-                  autoembed,
-                ]
-              : [
-                  vidzee,
-                  ...this.riveProviders,
-                  vidsrc,
-                  embed,
-                  vidsecsu,
-                  autoembed,
-                ];
+  /// Servers in automatic playback and download order.
+  List<Provider> get providers => [
+        if (_shonen case final shonen?) shonen,
+        ...riveProviders,
+      ];
 }

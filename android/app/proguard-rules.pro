@@ -29,17 +29,15 @@
 -keep class io.flutter.plugins.**  { *; }
 
 # MainActivity
--keep class com.moviedex.app.MainActivity { *; }
+-keep class com.kodify.moviedex.MainActivity { *; }
 
 # Hive
 -keep class hive.** { *; }
 -keep class **$HiveFieldAdapter { *; }
 
 # Background service
--keep class io.flutter.plugins.flutter_background_service.** { *; }
+-keep class id.flutter.flutter_background_service.** { *; }
 
-# Firebase
--keep class com.google.firebase.** { *; }
 
 # Google Play Core API - Fix for missing classes
 -dontwarn com.google.android.play.core.**
@@ -56,8 +54,8 @@
 -keep class io.flutter.embedding.engine.deferredcomponents.** { *; }
 
 # Prevent obfuscation that can cause crashes
--dontwarn com.moviedex.app.**
--keep class com.moviedex.app.** { *; }
+-dontwarn com.kodify.moviedex.**
+-keep class com.kodify.moviedex.** { *; }
 
 # General Android rules
 -keepattributes *Annotation*

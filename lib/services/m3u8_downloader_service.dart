@@ -1,118 +1,97 @@
-import 'dart:collection';
+// MovieDex - HLS / MP4 downloader
+//
+// Features:
+//  * persistent queue (survives app restarts, resumable after reboot)
+//  * pause / resume / cancel per download, without losing finished segments
+//  * parallel segment downloads (configurable in Settings)
+//  * master playlist support (picks the requested quality)
+//  * AES-128 encrypted HLS streams
+//  * direct MP4 downloads with HTTP range resume
+//  * writes to a temp folder first; the final file only appears when complete
+//  * optional Wi-Fi only downloads
+//
+// Part of MovieDex - MIT Licensed
+
+import 'dart:async';
 import 'dart:io';
-import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/providers/downloads_provider.dart';
+import 'package:moviedex/services/background_download_service.dart';
+import 'package:moviedex/services/hls_parser.dart';
 import 'package:moviedex/services/settings_service.dart';
-import 'dart:math' as Math;
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
-class _DownloadSnapshot {
-  final DateTime time;
-  final int bytesDownloaded;
-  final double speed;
-  final Duration timeRemaining;
+const _defaultUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-  _DownloadSnapshot({
-    required this.time,
-    required this.bytesDownloaded,
-    required this.speed,
-    required this.timeRemaining,
-  });
+/// Thrown to stop a running task because it was paused or cancelled.
+class _StopSignal implements Exception {
+  final bool cancelled;
+  const _StopSignal(this.cancelled);
+}
+
+/// State of the job that is currently being downloaded.
+class _ActiveTask {
+  final DownloadJob job;
+  final CancelToken cancelToken = CancelToken();
+  bool pauseRequested = false;
+  bool cancelRequested = false;
+
+  int bytesSinceTick = 0;
+  int totalBytes = 0;
+  int doneSegments = 0;
+  int totalSegments = 0;
+  double speedBytesPerSec = 0;
+  double progress = 0;
+  String status = DownloadStatus.preparing;
+
+  _ActiveTask(this.job);
+
+  void checkStop() {
+    if (cancelRequested) throw const _StopSignal(true);
+    if (pauseRequested) throw const _StopSignal(false);
+  }
 }
 
 class M3U8DownloaderService {
-  static const int _baseNotificationId = 1000;
-  static const int _notificationId = _baseNotificationId;
-  static const int _completionNotificationId = _baseNotificationId + 1;
-  static const int _errorNotificationId = _baseNotificationId + 2;
-
   static final M3U8DownloaderService _instance =
       M3U8DownloaderService._internal();
   factory M3U8DownloaderService() => _instance;
+  M3U8DownloaderService._internal();
 
-  // Private constructor with initialization
-  M3U8DownloaderService._internal() {
-    _initNotifications();
-  }
+  static const int _progressNotificationId =
+      BackgroundDownloadService.notificationId;
+  static const int _resultNotificationBase = 2000;
 
-  // Class properties
-  final Dio _dio = Dio();
-  bool _isCancelled = false;
-  bool _isPaused = false;
-  bool _isActive = false;
-  String? _activeDownloadId;
-  Map<String, List<int>> _downloadProgress = {};
+  final Dio _dio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 20),
+    receiveTimeout: const Duration(seconds: 60),
+    followRedirects: true,
+    maxRedirects: 8,
+  ));
+
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
-  Contentclass? _currentContent;
-  String? _currentQuality;
-  int? _currentEpisode;
-  int? _currentSeason;
-  Map<String, int> _lastDownloadedSegment = {};
-  Map<String, List<String>> _segmentsList = {};
+  bool _notificationsReady = false;
+  DateTime _lastNotification = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // Add these properties for speed calculation
-  DateTime? _lastUpdateTime;
-  int _lastDownloadedBytes = 0;
-  double _downloadSpeed = 0;
-  int _totalBytes = 0;
+  /// Keys of jobs waiting to run, in order.
+  final List<String> _queue = [];
+  _ActiveTask? _active;
+  Timer? _ticker;
+  bool _restored = false;
 
-  // Add these properties for overall progress
-  int _totalSegments = 0;
-  int _currentSegment = 0;
-  int _totalDownloadedBytes = 0;
-  int _estimatedTotalBytes = 0;
-
-  // Add these properties for smoother speed/time calculations
-  final Queue<double> _speedSamples = Queue();
-  static const int _maxSpeedSamples = 5;
-  DateTime? _lastSpeedUpdate;
-  Duration? _lastTimeRemaining;
-
-  // Add these properties for better speed tracking
-  int _totalBytesDownloaded = 0;
-  DateTime? _downloadStartTime;
-
-  // Add these properties for smoother time remaining updates
-  static const int _minTimeUpdateInterval = 1000; // milliseconds
-  DateTime? _lastTimeUpdate;
-  Queue<Duration> _timeRemainingSamples = Queue();
-  static const int _maxTimeRemainingSamples = 5;
-
-  // Add these properties for smoother time tracking
-  static const int _updateIntervalMs = 500;
-  final Queue<_DownloadSnapshot> _snapshots = Queue();
-  static const int _maxSnapshots = 10;
-  DateTime? _lastProgressUpdate;
-
-  // Add these properties for better speed calculation
-  Queue<double> _recentSpeeds = Queue();
-  DateTime? _lastSpeedCalculation;
-  int _lastBytesDownloaded = 0;
-  double _currentSpeed = 0.0;
-  Duration _currentTimeRemaining = Duration.zero;
-
-  // Add these new properties for accurate speed/time tracking
-  final Queue<int> _bytesPerSecondQueue = Queue();
-  static const int _speedSampleSize = 5;
-  int _totalExpectedBytes = 0;
-  int _previousTotalBytes = 0;
-
-  // Remove duplicate constructor
-  // M3U8DownloaderService({
-  //   void Function(double)? onProgress,
-  //   this.onError,
-  // }) : onProgressCallback = onProgress {
-  //   _initNotifications();
-  // }
-
-  // Add callback setters
+  /// Optional callbacks (kept for backwards compatibility).
   void Function(double)? onProgressCallback;
   void Function(String)? onError;
 
@@ -124,1025 +103,83 @@ class M3U8DownloaderService {
     this.onError = onError;
   }
 
-  Future<void> requestNotificationPermission() async {
-    if (Platform.isAndroid) {
-      final status = await Permission.notification.request();
-      if (!status.isGranted) {
-        throw 'Notification permission denied';
-      }
-    }
-  }
+  // ---------------------------------------------------------------------
+  // Public API
+  // ---------------------------------------------------------------------
 
-  Future<void> _initNotifications() async {
+  bool get isActive => _active != null;
+
+  Contentclass? get currentContent => null;
+
+  bool isDownloading(int contentId) => _active?.job.contentId == contentId;
+
+  /// Loads paused / failed jobs from storage so they show up in the UI.
+  /// Called once on start-up. Never auto-resumes (the user decides).
+  Future<void> restorePendingJobs() async {
+    if (_restored) return;
+    _restored = true;
     try {
-      // Request permission using permission_handler
-      if (Platform.isAndroid) {
-        final status = await Permission.notification.request();
-        if (!status.isGranted) {
-          debugPrint('Notification permission denied');
-          return;
-        }
-      }
-
-      // Initialize notifications with basic settings
-      const androidSettings =
-          AndroidInitializationSettings('@mipmap/launcher_icon');
-      const iosSettings = DarwinInitializationSettings();
-
-      await _notifications.initialize(
-        const InitializationSettings(
-            android: androidSettings, iOS: iosSettings),
-        onDidReceiveNotificationResponse: (response) {
-          debugPrint('Notification clicked: ${response.payload}');
-        },
-      );
-
-      // Create notification channels
-      final androidPlugin =
-          _notifications.resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>();
-
-      if (androidPlugin != null) {
-        await androidPlugin.createNotificationChannel(
-          const AndroidNotificationChannel(
-            'downloads',
-            'Downloads',
-            description: 'Shows download progress',
-            importance: Importance.low,
-            enableVibration: false,
-            playSound: false,
-            showBadge: true,
-          ),
-        );
-
-        await androidPlugin.createNotificationChannel(
-          const AndroidNotificationChannel(
-            'downloads_complete',
-            'Completed Downloads',
-            description: 'Shows completed downloads',
-            importance: Importance.high,
-          ),
-        );
+      await DownloadsManager.instance.init();
+      for (final job in DownloadsManager.instance.getJobs()) {
+        DownloadsProvider.instance.update(DownloadProgress.fromJob(job));
       }
     } catch (e) {
-      debugPrint('Failed to initialize notifications: $e');
+      debugPrint('Could not restore download jobs: $e');
     }
   }
 
-  Future<void> _showProgressNotification(String title, double progress,
-      {bool ongoing = true, bool isPaused = false}) async {
-    try {
-      final androidDetails = AndroidNotificationDetails(
-        'downloads',
-        'Downloads',
-        channelDescription: 'Shows download progress',
-        importance: Importance.low,
-        priority: Priority.low,
-        showProgress: true,
-        maxProgress: 100,
-        progress: (progress * 100).toInt(),
-        ongoing: ongoing && !isPaused,
-        autoCancel: !ongoing,
-        icon: '@mipmap/launcher_icon',
-        enableVibration: false,
-        playSound: false,
-      );
-
-      await _notifications.show(
-        _notificationId,
-        'Downloading $title',
-        '${(progress * 100).toInt()}% complete',
-        NotificationDetails(android: androidDetails),
-      );
-    } catch (e) {
-      debugPrint('Show notification error: $e');
-      // Continue without notifications
-    }
-  }
-
-  Future<void> _showCompleteNotification(String title, String filePath) async {
-    // Update progress notification to show completion
-    await _showProgressNotification(
-      title,
-      1.0,
-      ongoing: false,
-    );
-
-    final androidDetails = AndroidNotificationDetails(
-      'downloads_complete',
-      'Completed Downloads',
-      channelDescription: 'Show download completions',
-      importance: Importance.high,
-      priority: Priority.high,
-      enableLights: true,
-      enableVibration: true,
-      playSound: true,
-      category: AndroidNotificationCategory.status,
-      visibility: NotificationVisibility.public,
-    );
-
-    await _notifications.show(
-      _completionNotificationId, // Use completion ID
-      'Download Complete',
-      title,
-      NotificationDetails(android: androidDetails),
-      payload: filePath,
-    );
-  }
-
-  Future<bool> requestPermissions() async {
-    try {
-      if (Platform.isAndroid) {
-        final deviceInfo = await DeviceInfoPlugin().androidInfo;
-
-        if (deviceInfo.version.sdkInt >= 30) {
-          // Android 11 (API 30) and above
-          final status = await Permission.manageExternalStorage.request();
-          return status.isGranted;
-        } else {
-          // Below Android 11
-          final status = await Permission.storage.request();
-          return status.isGranted;
-        }
-      } else if (Platform.isIOS) {
-        // iOS doesn't require explicit storage permission
-        return true;
-      }
-      return true;
-    } catch (e) {
-      onError?.call('Permission error: $e');
-      return false;
-    }
-  }
-
-  Future<List<String>> _fetchM3U8(String url) async {
-    try {
-      final response = await _dio.get(
-        url,
-        options: Options(
-          headers: {
-            'User-Agent': 'Mozilla/5.0',
-            'Connection': 'keep-alive',
-          },
-          followRedirects: true,
-          validateStatus: (status) => status! < 500,
-          receiveTimeout: const Duration(seconds: 30),
-          sendTimeout: const Duration(seconds: 30),
-        ),
-      );
-
-      if (response.statusCode == 200 && response.data != null) {
-        if (url.toLowerCase().endsWith('.mp4')) {
-          return [url];
-        }
-
-        final content = response.data as String;
-        if (content.contains('#EXTM3U')) {
-          final segments = _parseM3U8(content, url);
-
-          // Better total size estimation
-          if (segments.isNotEmpty) {
-            try {
-              // Sample first few segments for better size estimation
-              final sampleSize = segments.length > 3 ? 3 : segments.length;
-              int totalSampleSize = 0;
-
-              for (var i = 0; i < sampleSize; i++) {
-                final response = await _dio.head(segments[i]);
-                totalSampleSize +=
-                    int.parse(response.headers.value('content-length') ?? '0');
-              }
-
-              // Calculate average segment size and estimate total
-              final averageSegmentSize = totalSampleSize / sampleSize;
-              _totalExpectedBytes =
-                  (averageSegmentSize * segments.length).round();
-              _estimatedTotalBytes = _totalExpectedBytes;
-              _totalSegments = segments.length;
-            } catch (e) {
-              debugPrint('Error estimating total size: $e');
-            }
-          }
-          return segments;
-        }
-      }
-      throw 'Invalid M3U8 response: ${response.statusCode}';
-    } catch (e) {
-      debugPrint('M3U8 fetch error: $e');
-      onError?.call('Failed to fetch M3U8: $e');
-      rethrow;
-    }
-  }
-
-  List<String> _parseM3U8(String content, String baseUrl) {
-    final lines = content.split('\n');
-    final List<String> segments = [];
-    final baseUri = Uri.parse(baseUrl);
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i].trim();
-
-      // Handle different segment formats
-      if (line.endsWith('.ts') ||
-          line.endsWith('.html') ||
-          line.endsWith('.jpg') ||
-          line.endsWith('.png') ||
-          line.endsWith('.js') ||
-          line.endsWith('.css') ||
-          line.endsWith('.webp') ||
-          line.endsWith("ico") ||
-          line.endsWith('.mp4') ||
-          line.startsWith('https') ||
-          line.startsWith('http') ||
-          line.contains('.ts?') ||
-          line.contains('.mp4?')) {
-        if (line.startsWith('http') || line.startsWith('https')) {
-          segments.add(line);
-        } else {
-          // Handle relative URLs
-          final uri = Uri.parse(line);
-          final absoluteUrl = baseUri.resolve(uri.path).toString();
-          segments.add(absoluteUrl);
-        }
-      }
-    }
-    return segments;
-  }
-
-  // Add new method to get temp directory path
-  Future<String> _getTempPath() async {
-    final appDir = await getApplicationDocumentsDirectory();
-    final tempDir = Directory('${appDir.path}/temp_downloads');
-    if (!await tempDir.exists()) {
-      await tempDir.create(recursive: true);
-    }
-    return tempDir.path;
-  }
-
-  Future<void> _downloadSegment(String url, String savePath,
-      {int retries = 3}) async {
-    if (_isCancelled) return;
-
-    for (int attempt = 0; attempt < retries; attempt++) {
-      try {
-        final tempPath = await _getTempPath();
-        final segmentFile = File('$tempPath/${savePath.split('/').last}');
-
-        final parent = segmentFile.parent;
-        if (!await parent.exists()) {
-          await parent.create(recursive: true);
-        }
-
-        int receivedBytes = 0;
-        final startTime = DateTime.now();
-
-        // Initialize download start time if first segment
-        if (_currentSegment == 0) {
-          _downloadStartTime = DateTime.now();
-          _totalBytesDownloaded = 0;
-        }
-
-        // Initialize download tracking on first segment
-        if (_currentSegment == 0) {
-          _downloadStartTime = DateTime.now();
-          _previousTotalBytes = 0;
-          _bytesPerSecondQueue.clear();
-        }
-
-        final response = await _dio.get(
-          url,
-          options: Options(
-            headers: {
-              'User-Agent': 'Mozilla/5.0',
-              'Connection': 'keep-alive',
-            },
-            followRedirects: true,
-            validateStatus: (status) => status! < 500,
-            responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(seconds: 30),
-            sendTimeout: const Duration(seconds: 30),
-          ),
-          onReceiveProgress: (received, total) {
-            if (_isCancelled || _isPaused) return;
-
-            final now = DateTime.now();
-
-            // Initialize if first update
-            if (_lastSpeedUpdate == null) {
-              _lastSpeedUpdate = now;
-              _previousTotalBytes = _totalBytesDownloaded;
-              _downloadStartTime ??= now;
-            }
-
-            // Update total bytes downloaded
-            final newBytes = received - (_lastBytesDownloaded ?? 0);
-            if (newBytes >= 0) {
-              // Only update if we have positive progress
-              _totalBytesDownloaded += newBytes;
-            }
-            _lastBytesDownloaded = received;
-
-            // Calculate overall progress
-            final overallProgress = _totalSegments > 0
-                ? ((_currentSegment + (received / total)) / _totalSegments)
-                : 0.0;
-
-            // Update speed and time every 500ms
-            if (now.difference(_lastSpeedUpdate!).inMilliseconds >= 500) {
-              final duration = now.difference(_lastSpeedUpdate!).inSeconds;
-
-              if (duration > 0) {
-                // Calculate speed in MB/s
-                final bytesPerSecond =
-                    (_totalBytesDownloaded - _previousTotalBytes) / duration;
-                _currentSpeed = Math.max(
-                    0, bytesPerSecond / (1024 * 1024)); // Ensure positive speed
-
-                // Calculate time remaining based on total expected size
-                if (_totalExpectedBytes > 0 && _currentSpeed > 0) {
-                  final remainingBytes =
-                      _totalExpectedBytes - _totalBytesDownloaded;
-                  if (remainingBytes > 0) {
-                    final timeRemainingSeconds =
-                        remainingBytes / (bytesPerSecond);
-                    _currentTimeRemaining =
-                        Duration(seconds: timeRemainingSeconds.round());
-                  }
-                }
-
-                _previousTotalBytes = _totalBytesDownloaded;
-                _lastSpeedUpdate = now;
-              }
-
-              // Update progress in UI
-              if (_currentContent != null) {
-                DownloadsProvider.instance.updateProgress(
-                  _currentContent!.id,
-                  overallProgress.clamp(
-                      0.0, 1.0), // Ensure progress is between 0 and 1
-                  'downloading',
-                  _currentContent!.title,
-                  _currentContent!.poster,
-                  _currentQuality ?? '',
-                  isPaused: false,
-                  speed: _currentSpeed,
-                  timeRemaining: _currentTimeRemaining,
-                );
-
-                _showProgressNotification(
-                  _currentContent!.title,
-                  overallProgress.clamp(0.0, 1.0),
-                  isPaused: false,
-                );
-              }
-            }
-          },
-        );
-
-        if (response.statusCode == 200 && response.data != null) {
-          await segmentFile.writeAsBytes(response.data);
-
-          if (await segmentFile.exists() && await segmentFile.length() > 0) {
-            _currentSegment++;
-            return;
-          }
-          throw 'Invalid segment file';
-        }
-        throw 'Invalid response: ${response.statusCode}';
-      } catch (e) {
-        debugPrint('Download attempt ${attempt + 1} failed: $e');
-        if (attempt == retries - 1) {
-          throw 'Failed to download segment after $retries attempts: $e';
-        }
-        await Future.delayed(Duration(seconds: attempt + 1));
-      }
-    }
-  }
-
-  Future<String> getDownloadPath(String filename, String title) async {
-    try {
-      // Using await here to resolve the future before continuing
-      final basePath = await SettingsService.instance.downloadPath;
-      final directory = Directory(basePath);
-
-      // Create directories recursively with proper permissions
-      if (!await directory.exists()) {
-        await directory.create(recursive: true);
-
-        // Set directory permissions
-        if (Platform.isAndroid) {
-          try {
-            await Process.run('chmod', ['777', directory.path]);
-          } catch (e) {
-            debugPrint('Error setting directory permissions: $e');
-          }
-        }
-      }
-
-      // Ensure the path exists and is writable
-      if (!await directory.exists()) {
-        throw 'Failed to create download directory';
-      }
-
-      final filePath = '${directory.path}/$filename';
-      return filePath;
-    } catch (e) {
-      throw 'Failed to create download path: $e';
-    }
-  }
-
-  Future<bool> _checkAndRequestPermissions(BuildContext context) async {
-    try {
-      if (Platform.isAndroid) {
-        final deviceInfo = await DeviceInfoPlugin().androidInfo;
-        bool hasPermission = false;
-
-        if (deviceInfo.version.sdkInt >= 30) {
-          // Android 11+ needs MANAGE_EXTERNAL_STORAGE
-          hasPermission = await Permission.manageExternalStorage.isGranted;
-          if (!hasPermission) {
-            // Show explanation dialog
-            final shouldRequest = await showDialog<bool>(
-                  context: context,
-                  barrierDismissible: false,
-                  builder: (context) => AlertDialog(
-                    title: const Text('Storage Permission Required'),
-                    content: const Text(
-                      'MovieDex needs storage access to download and save videos. '
-                      'Please grant storage permission in the next screen.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: const Text('Cancel'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('Continue'),
-                      ),
-                    ],
-                  ),
-                ) ??
-                false;
-
-            if (shouldRequest) {
-              hasPermission =
-                  await Permission.manageExternalStorage.request().isGranted;
-            }
-          }
-        } else {
-          // Below Android 11 needs WRITE_EXTERNAL_STORAGE
-          hasPermission = await Permission.storage.isGranted;
-          if (!hasPermission) {
-            final status = await Permission.storage.request();
-            hasPermission = status.isGranted;
-          }
-        }
-
-        // Check notification permission
-        final notificationStatus = await Permission.notification.status;
-        if (!notificationStatus.isGranted) {
-          await Permission.notification.request();
-        }
-
-        return hasPermission;
-      }
-      return true; // iOS or other platforms
-    } catch (e) {
-      debugPrint('Permission check error: $e');
-      return false;
-    }
-  }
-
+  /// Checks permissions and storage, then adds the download to the queue.
+  /// Returns the job key. Completion is reported through
+  /// [DownloadsProvider] and [DownloadsManager].
   Future<String> startDownload(
     BuildContext context,
-    String m3u8Url,
+    String url,
     String title,
     Contentclass content,
     String quality, {
     int? episodeNumber,
     int? seasonNumber,
+    Map<String, String>? headers,
   }) async {
-    debugPrint(
-        'Starting download: $title, Episode: $episodeNumber, Season: $seasonNumber, URL: $m3u8Url');
+    if (url.isEmpty) throw 'No downloadable stream found';
+    await DownloadsManager.instance.init();
 
-    if (_isActive) {
-      debugPrint('Download already in progress');
-      throw 'A download is already in progress';
+    final key = DownloadsManager.keyFor(content.id,
+        season: seasonNumber, episode: episodeNumber);
+    if (DownloadsManager.instance.hasDownload(content.id,
+        seasonNumber: seasonNumber, episodeNumber: episodeNumber)) {
+      throw 'Already downloaded';
+    }
+    if (_active?.job.key == key || _queue.contains(key)) {
+      throw 'Already in the download queue';
     }
 
-    try {
-      // Check if download path exists and is writable
-      final basePath = await SettingsService.instance.downloadPath;
-      final baseDir = Directory(basePath);
-      if (!await baseDir.exists()) {
-        await baseDir.create(recursive: true);
-      }
-
-      // Verify content data
-      if (content.title.isEmpty) {
-        throw 'Invalid content data';
-      }
-
-      // Initialize managers
-      await DownloadsManager.instance.ensureInitialized();
-      await SettingsService.instance.init();
-
-      // Check permissions first
-      final hasPermissions = await _checkAndRequestPermissions(context);
-      if (!hasPermissions) {
-        throw 'Storage permission required to download content';
-      }
-
-      _isActive = true;
-      _isCancelled = false;
-      _isPaused = false;
-      _currentContent = content;
-      _currentQuality = quality;
-      _currentEpisode = episodeNumber;
-      _currentSeason = seasonNumber;
-      _activeDownloadId =
-          '${content.id}_${DateTime.now().millisecondsSinceEpoch}';
-
-      // Create download paths with proper episode info
-      String fileName;
-      if (episodeNumber != null && seasonNumber != null) {
-        fileName =
-            '${content.title.replaceAll(RegExp(r'[^\w\s-]'), '')}_S${seasonNumber.toString().padLeft(2, '0')}E${episodeNumber.toString().padLeft(2, '0')}_${quality}.mp4';
-      } else {
-        fileName =
-            '${title.replaceAll(RegExp(r'[^\w\s-]'), '')}_${quality}.mp4';
-      }
-
-      final downloadPath = await getDownloadPath(fileName, title);
-      final downloadDir = Directory(downloadPath).parent;
-
-      debugPrint('Download path: $downloadPath');
-
-      if (!await downloadDir.exists()) {
-        await downloadDir.create(recursive: true);
-      }
-
-      // Update initial state
-      DownloadsProvider.instance.updateProgress(
-        content.id,
-        0.0,
-        'downloading',
-        content.title,
-        content.poster,
-        quality,
-        isPaused: false,
-      );
-
-      // Show initial notification
-      await _showProgressNotification(title, 0.0);
-
-      // Fetch M3U8 segments
-      debugPrint('Fetching M3U8 playlist');
-      final downloadId = episodeNumber != null && seasonNumber != null
-          ? '${content.id}_${seasonNumber}_${episodeNumber}'
-          : '${content.id}_movie';
-
-      // Get segments list if not already fetched
-      if (!_segmentsList.containsKey(downloadId)) {
-        _segmentsList[downloadId] = await _fetchM3U8(m3u8Url);
-      }
-      final segments = _segmentsList[downloadId]!;
-
-      // Get last downloaded segment index
-      final startIndex = _lastDownloadedSegment[downloadId] ?? 0;
-      final totalSegments = segments.length;
-
-      // Reset counters properly
-      _currentSegment = startIndex;
-      _totalDownloadedBytes = 0;
-      _estimatedTotalBytes = 0;
-      _totalSegments = segments.length;
-
-      // Reset download tracking
-      _downloadStartTime = DateTime.now();
-      _totalBytesDownloaded = 0;
-      _downloadSpeed = 0;
-      _speedSamples.clear();
-      _timeRemainingSamples.clear();
-      _lastTimeUpdate = null;
-
-      for (var i = startIndex; i < totalSegments; i++) {
-        if (_isCancelled) {
-          _lastDownloadedSegment[downloadId] = i;
-          DownloadsProvider.instance.pauseDownload(content.id);
-          throw 'Download paused';
-        }
-
-        while (_isPaused) {
-          _lastDownloadedSegment[downloadId] = i;
-          await Future.delayed(const Duration(milliseconds: 500));
-          if (_isCancelled) throw 'Download cancelled';
-        }
-
-        final segment = segments[i];
-        final segmentPath = '${downloadDir.path}/segment_$i.ts';
-
-        try {
-          await _downloadSegment(segment, segmentPath);
-          _lastDownloadedSegment[downloadId] = i + 1;
-          _currentSegment = i + 1;
-        } catch (e) {
-          _lastDownloadedSegment[downloadId] = i;
-          DownloadsProvider.instance.pauseDownload(content.id);
-          rethrow;
-        }
-
-        // Calculate accurate progress
-        final progress = (i + 1) / totalSegments;
-        _updateProgress(content, progress);
-      }
-
-      // Combine segments
-      debugPrint('Combining segments');
-      final outputPath = '${downloadDir.path}/$fileName';
-      await _combineSegments(downloadDir.path, outputPath, totalSegments);
-
-      if (!await File(outputPath).exists()) {
-        debugPrint('Failed to create output file');
-        throw 'Failed to create output file';
-      }
-
-      // Add to downloads
-      await DownloadsManager.instance.addDownload(
-        content,
-        outputPath,
-        quality,
-        episodeNumber: episodeNumber,
-        seasonNumber: seasonNumber,
-      );
-
-      // Show completion
-      await _showCompleteNotification(title, outputPath);
-
-      DownloadsProvider.instance.updateProgress(
-        content.id,
-        1.0,
-        'completed',
-        content.title,
-        content.poster,
-        quality,
-      );
-
-      DownloadsProvider.instance.removeDownload(content.id);
-
-      debugPrint('Download completed successfully');
-
-      _isActive = false;
-      _activeDownloadId = null;
-      return outputPath;
-    } catch (e, stack) {
-      debugPrint('Download error: $e');
-      debugPrint('Stack trace: $stack');
-
-      _isActive = false;
-      _activeDownloadId = null;
-      _handleDownloadError(_currentContent!, quality, title, e);
-
-      rethrow;
-    } finally {
-      if (_isCancelled) {
-        await _notifications.cancel(_notificationId);
-      }
-      // Cleanup temp files
-      _cleanupOnError();
-    }
-  }
-
-  void _handleDownloadError(
-      Contentclass content, String quality, String title, dynamic error) {
-    try {
-      // Show error notification
-      _notifications.show(
-        _errorNotificationId,
-        'Download Failed',
-        'Error downloading $title: $error',
-        NotificationDetails(
-          android: AndroidNotificationDetails(
-            'downloads_error',
-            'Download Errors',
-            channelDescription: 'Show download errors',
-            importance: Importance.high,
-            priority: Priority.high,
-          ),
-        ),
-      );
-
-      // Update provider state
-      DownloadsProvider.instance.updateProgress(
-        content.id,
-        0.0,
-        'error',
-        content.title,
-        content.poster,
-        quality,
-      );
-      DownloadsProvider.instance.removeDownload(content.id);
-
-      // Notify error callback
-      onError?.call('Download failed: $error');
-    } catch (e) {
-      debugPrint('Error handling download error: $e');
-    }
-  }
-
-  Future<void> _combineSegments(
-      String dirPath, String outputPath, int count) async {
-    try {
-      final tempPath = await _getTempPath();
-      final tempOutput = File('$tempPath/temp_output.mp4');
-
-      if (await tempOutput.exists()) {
-        await tempOutput.delete();
-      }
-
-      final sink = await tempOutput.open(mode: FileMode.writeOnly);
-      var combinedCount = 0;
-
-      if (_currentContent != null) {
-        DownloadsProvider.instance.updateProgress(
-          _currentContent!.id,
-          0.99,
-          'merging',
-          _currentContent!.title,
-          _currentContent!.poster,
-          _currentQuality ?? '',
-        );
-      }
-
-      for (var i = 0; i < count; i++) {
-        if (_isCancelled) {
-          await sink.close();
-          await tempOutput.delete();
-          return;
-        }
-
-        final segment = File('$tempPath/segment_$i.ts');
-        if (await segment.exists()) {
-          try {
-            final bytes = await segment.readAsBytes();
-            await sink.writeFrom(bytes);
-            await sink.flush();
-            await segment.delete();
-            combinedCount++;
-          } catch (e) {
-            debugPrint('Error processing segment $i: $e');
-          }
-        }
-      }
-
-      await sink.flush();
-      await sink.close();
-
-      if (combinedCount != count ||
-          !await tempOutput.exists() ||
-          (await tempOutput.length()) == 0) {
-        throw 'Failed to merge all segments';
-      }
-
-      // Move final file to download path
-      final finalOutput = File(outputPath);
-      if (await finalOutput.exists()) {
-        await finalOutput.delete();
-      }
-
-      final downloadDir = finalOutput.parent;
-      if (!await downloadDir.exists()) {
-        await downloadDir.create(recursive: true);
-      }
-
-      await tempOutput.copy(outputPath);
-      await tempOutput.delete();
-
-      // Clean up temp directory
-      await _cleanupTempDir();
-    } catch (e) {
-      debugPrint('Merge error: $e');
-      onError?.call('Failed to merge segments: $e');
-      rethrow;
-    }
-  }
-
-  Future<void> _cleanupSegments(String dirPath) async {
-    try {
-      final dir = Directory(dirPath);
-      if (await dir.exists()) {
-        final files =
-            await dir.list().where((f) => f.path.endsWith('.ts')).toList();
-        for (var file in files) {
-          await file.delete();
-        }
-      }
-    } catch (e) {
-      debugPrint('Cleanup error: $e');
-    }
-  }
-
-  Future<void> _cleanupOnError() async {
-    try {
-      if (_currentContent != null) {
-        // Get the download path asynchronously
-        final basePath = await SettingsService.instance.downloadPath;
-        final dir = Directory('$basePath/${_currentContent!.title}');
-        if (await dir.exists()) {
-          await dir.delete(recursive: true);
-        }
-      }
-    } catch (e) {
-      debugPrint('Cleanup error: $e');
-    }
-  }
-
-  Future<void> _cleanupTempDir() async {
-    try {
-      final tempPath = await _getTempPath();
-      final tempDir = Directory(tempPath);
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-        await tempDir.create();
-      }
-    } catch (e) {
-      debugPrint('Cleanup error: $e');
-    }
-  }
-
-  Future<void> _cleanupDownload() async {
-    try {
-      // Clean temp directory
-      final tempPath = await _getTempPath();
-      final tempDir = Directory(tempPath);
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-        await tempDir.create();
-      }
-
-      // Clean partial downloads if any
-      if (_currentContent != null) {
-        // Get the download path correctly with await
-        final basePath = await SettingsService.instance.downloadPath;
-        final downloadPath =
-            '$basePath/${_currentContent!.title}_${_currentQuality ?? ""}';
-        final downloadDir = Directory(downloadPath).parent;
-        if (await downloadDir.exists()) {
-          await downloadDir.delete(recursive: true);
-        }
-      }
-    } catch (e) {
-      debugPrint('Cleanup error: $e');
-    }
-  }
-
-  void cancelDownload() {
-    if (!_isActive) return;
-
-    _isCancelled = true;
-    _isPaused = false;
-    _isActive = false;
-
-    // Cancel all ongoing operations
-    _recentSpeeds.clear();
-    _currentSpeed = 0;
-    _currentTimeRemaining = Duration.zero;
-
-    // Cancel notifications
-    _notifications.cancel(_notificationId);
-    _notifications.cancel(_completionNotificationId);
-    _notifications.cancel(_errorNotificationId);
-
-    // Clean up downloaded segments and files
-    _cleanupDownload();
-
-    // Update provider state and remove from active downloads
-    if (_currentContent != null) {
-      final contentId = _currentContent!.id;
-
-      // Remove from active downloads
-      DownloadsProvider.instance.removeDownload(contentId);
-
-      // Remove from Hive storage if exists
-      DownloadsManager.instance.removeDownload(contentId);
-
-      // Reset content reference
-      _currentContent = null;
+    if (!await _checkNetworkAllowed()) {
+      throw 'Wi-Fi only downloads are enabled. Connect to Wi-Fi or change '
+          'this in Settings › Downloads.';
     }
 
-    // Reset all trackers
-    _lastDownloadedSegment.clear();
-    _segmentsList.clear();
-    _currentEpisode = null;
-    _currentSeason = null;
-    _currentQuality = null;
-    _speedSamples.clear();
-    _lastUpdateTime = null;
-    _lastSpeedUpdate = null;
-    _lastTimeRemaining = null;
-    _activeDownloadId = null;
+    // Make sure we can write somewhere before queueing.
+    if (!context.mounted) throw 'Cancelled';
+    await _ensureWritableOutputDir(context);
+    await _requestNotificationPermission();
 
-    // Clean temp files
-    _cleanupTempDir();
-  }
-
-  void pauseDownload() {
-    if (!_isActive || _isCancelled) return;
-
-    _isPaused = true;
-
-    // Save current download state
-    if (_currentContent != null) {
-      final progress = _totalSegments > 0
-          ? (_currentSegment / _totalSegments).clamp(0.0, 1.0)
-          : 0.0;
-
-      DownloadsProvider.instance.updateProgress(
-        _currentContent!.id,
-        progress,
-        'paused',
-        _currentContent!.title,
-        _currentContent!.poster,
-        _currentQuality ?? '',
-        isPaused: true,
-        speed: 0,
-        timeRemaining: _currentTimeRemaining,
-      );
-    }
-
-    // Save download state for resume
-    if (_currentContent != null) {
-      final downloadId =
-          '${_currentContent!.id}_${_currentEpisode ?? 0}_${_currentSeason ?? 0}';
-      _lastDownloadedSegment[downloadId] = _currentSegment;
-    }
-  }
-
-  Future<void> resumeDownload() async {
-    if (!_isActive || _isCancelled || _currentContent == null) return;
-
-    _isPaused = false;
-
-    // Notify provider about resume
-    DownloadsProvider.instance.resumeDownload(_currentContent!.id);
-
-    try {
-      // Restart download from last saved segment
-      if (_lastContext != null && _lastUrl != null) {
-        await startDownload(
-          _lastContext!,
-          _lastUrl!,
-          _currentContent!.title,
-          _currentContent!,
-          _currentQuality ?? 'Auto',
-          episodeNumber: _currentEpisode,
-          seasonNumber: _currentSeason,
-        );
-      }
-    } catch (e) {
-      debugPrint('Resume error: $e');
-      // Handle resume error by canceling the download
-      cancelDownload();
-    }
-  }
-
-  void _updateProgress(Contentclass content, double progress) {
-    // Ensure progress only increases and stays within bounds
-    final clampedProgress = progress.clamp(0.0, 1.0);
-
-    DownloadsProvider.instance.updateProgress(
-      content.id,
-      clampedProgress,
-      'downloading',
-      content.title,
-      content.poster,
-      _currentQuality ?? '',
-      isPaused: _isPaused,
-      speed: _currentSpeed,
-      timeRemaining: _currentTimeRemaining,
+    final job = DownloadJob(
+      contentId: content.id,
+      title: content.title,
+      poster: content.poster,
+      type: content.type,
+      url: url,
+      quality: quality,
+      headers: headers ?? const {},
+      seasonNumber: seasonNumber,
+      episodeNumber: episodeNumber,
     );
+    await _enqueue(job);
+    return key;
   }
 
-  // Add missing method for estimated time remaining
-  Duration _getEstimatedTimeRemaining() {
-    if (_currentSpeed <= 0 || _totalExpectedBytes <= 0) {
-      return Duration.zero;
-    }
-
-    final remainingBytes = _totalExpectedBytes - _totalBytesDownloaded;
-    if (remainingBytes <= 0) {
-      return Duration.zero;
-    }
-
-    final remainingSeconds = remainingBytes / (_currentSpeed * 1024 * 1024);
-    return Duration(seconds: remainingSeconds.round());
-  }
-
-  // Add these properties to store last download state
-  BuildContext? _lastContext;
-  String? _lastUrl;
-
-  // Change return type to match startDownload
+  /// Backwards compatible alias.
   Future<String> initialDownload(
     BuildContext context,
     String url,
@@ -1151,90 +188,840 @@ class M3U8DownloaderService {
     String quality, {
     int? episodeNumber,
     int? seasonNumber,
-  }) async {
-    _lastContext = context;
-    _lastUrl = url;
-    return startDownload(
-      context,
-      url,
-      title,
-      content,
-      quality,
-      episodeNumber: episodeNumber,
-      seasonNumber: seasonNumber,
-    );
+    Map<String, String>? headers,
+  }) =>
+      startDownload(context, url, title, content, quality,
+          episodeNumber: episodeNumber,
+          seasonNumber: seasonNumber,
+          headers: headers);
+
+  /// Pauses [key] (or the running download). Finished segments are kept.
+  Future<void> pauseDownload([String? key]) async {
+    final active = _active;
+    if (active != null && (key == null || active.job.key == key)) {
+      active.pauseRequested = true;
+      active.cancelToken.cancel('paused');
+      return;
+    }
+    if (key != null && _queue.remove(key)) {
+      await _setJobStatus(key, DownloadStatus.paused);
+    }
   }
 
-  void dispose() {
-    _cleanupTempDir();
+  /// Resumes [key], or the first paused/failed download.
+  Future<void> resumeDownload([String? key]) async {
+    await DownloadsManager.instance.init();
+    final job = key != null
+        ? DownloadsManager.instance.getJob(key)
+        : DownloadsManager.instance.getPendingJobs().firstOrNull;
+    if (job == null) return;
+    if (_active?.job.key == job.key || _queue.contains(job.key)) return;
+    if (!await _checkNetworkAllowed()) {
+      _report('Wi-Fi only downloads are enabled');
+      return;
+    }
+    job.status = DownloadStatus.queued;
+    job.error = null;
+    await _enqueue(job);
   }
 
-  void _updateDownloadProgress() {
-    if (_currentContent == null || _isPaused || _isCancelled) return;
+  /// Cancels [key] (or the running download) and deletes partial data.
+  Future<void> cancelDownload([String? key]) async {
+    final active = _active;
+    final targetKey = key ?? active?.job.key;
+    if (targetKey == null) return;
 
-    // Ensure _downloadStartTime is initialized
-    _downloadStartTime ??= DateTime.now();
+    if (active != null && active.job.key == targetKey) {
+      active.cancelRequested = true;
+      active.cancelToken.cancel('cancelled');
+      return; // the running task cleans up after itself
+    }
+    _queue.remove(targetKey);
+    await _discardJob(targetKey);
+  }
 
-    final now = DateTime.now();
+  /// Cancels everything.
+  Future<void> cancelAll() async {
+    for (final key in List<String>.from(_queue)) {
+      await cancelDownload(key);
+    }
+    for (final job in DownloadsManager.instance.getJobs()) {
+      if (_active?.job.key != job.key) await _discardJob(job.key);
+    }
+    if (_active != null) await cancelDownload(_active!.job.key);
+  }
 
-    // Calculate speed using non-null _downloadStartTime
-    if (now.difference(_downloadStartTime!).inMilliseconds >= 500) {
-      final elapsedSeconds = now.difference(_downloadStartTime!).inSeconds;
-      if (elapsedSeconds > 0 && _totalBytesDownloaded > 0) {
-        _currentSpeed =
-            _totalBytesDownloaded / (elapsedSeconds * 1024 * 1024); // MB/s
+  void dispose() {}
 
-        // Calculate time remaining
-        if (_totalExpectedBytes > 0 && _currentSpeed > 0) {
-          final remainingBytes = _totalExpectedBytes - _totalBytesDownloaded;
-          if (remainingBytes > 0) {
-            final remainingSeconds =
-                remainingBytes / (_currentSpeed * 1024 * 1024);
-            _currentTimeRemaining = Duration(seconds: remainingSeconds.round());
+  // ---------------------------------------------------------------------
+  // Queue
+  // ---------------------------------------------------------------------
+
+  Future<void> _enqueue(DownloadJob job) async {
+    job.status = DownloadStatus.queued;
+    await DownloadsManager.instance.saveJob(job);
+    _queue.add(job.key);
+    DownloadsProvider.instance.update(DownloadProgress.fromJob(job));
+    _pump();
+  }
+
+  void _pump() {
+    if (_active != null || _queue.isEmpty) {
+      if (_active == null && _queue.isEmpty) _onQueueIdle();
+      return;
+    }
+    final key = _queue.removeAt(0);
+    final job = DownloadsManager.instance.getJob(key);
+    if (job == null) {
+      _pump();
+      return;
+    }
+    _run(job);
+  }
+
+  void _onQueueIdle() {
+    _ticker?.cancel();
+    _ticker = null;
+    BackgroundDownloadService.instance.stop();
+  }
+
+  Future<void> _run(DownloadJob job) async {
+    final task = _ActiveTask(job);
+    _active = task;
+    BackgroundDownloadService.instance.start();
+    _startTicker();
+    _publish(task, status: DownloadStatus.preparing);
+
+    final tempDir = await _jobTempDir(job.key);
+    try {
+      String outputPath;
+      if (_looksLikeDirectFile(job.url)) {
+        outputPath = await _downloadDirect(task, tempDir);
+      } else {
+        outputPath = await _downloadHls(task, tempDir);
+      }
+
+      final content = Contentclass(
+        id: job.contentId,
+        backdrop: '',
+        title: job.title,
+        language: '',
+        genres: const [],
+        type: job.type,
+        description: '',
+        poster: job.poster,
+      );
+      await DownloadsManager.instance.addDownload(
+        content,
+        outputPath,
+        job.quality,
+        episodeNumber: job.episodeNumber,
+        seasonNumber: job.seasonNumber,
+      );
+      await DownloadsManager.instance.removeJob(job.key);
+      await _deleteDir(tempDir);
+      DownloadsProvider.instance.removeKey(job.key);
+      onProgressCallback?.call(1);
+      await _showResultNotification(job, success: true, filePath: outputPath);
+    } on _StopSignal catch (signal) {
+      if (signal.cancelled) {
+        await _discardJob(job.key);
+      } else {
+        job
+          ..status = DownloadStatus.paused
+          ..progress = task.progress;
+        await DownloadsManager.instance.saveJob(job);
+        DownloadsProvider.instance.update(DownloadProgress.fromJob(job));
+      }
+      await _cancelProgressNotification();
+    } catch (e, stack) {
+      debugPrint('Download failed: $e\n$stack');
+      final message = _friendlyError(e);
+      job
+        ..status = DownloadStatus.error
+        ..progress = task.progress
+        ..error = message;
+      await DownloadsManager.instance.saveJob(job);
+      DownloadsProvider.instance.update(DownloadProgress.fromJob(job));
+      _report('Download failed: $message');
+      await _showResultNotification(job, success: false, error: message);
+    } finally {
+      _active = null;
+      _pump();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Direct file (MP4)
+  // ---------------------------------------------------------------------
+
+  bool _looksLikeDirectFile(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    return path.endsWith('.mp4') ||
+        path.endsWith('.mkv') ||
+        path.endsWith('.webm') ||
+        path.endsWith('.m4v');
+  }
+
+  Future<String> _downloadDirect(_ActiveTask task, Directory tempDir) async {
+    final job = task.job;
+    final partFile = File('${tempDir.path}/direct.part');
+    var existing = await partFile.exists() ? await partFile.length() : 0;
+
+    task.totalSegments = 1;
+    _publish(task, status: DownloadStatus.downloading);
+
+    final response = await _dio.get<ResponseBody>(
+      job.url,
+      cancelToken: task.cancelToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: {
+          ..._headersFor(job),
+          if (existing > 0) 'Range': 'bytes=$existing-',
+        },
+        validateStatus: (s) => s != null && s < 400,
+      ),
+    ).catchError((Object e) => _rethrowStop(task, e));
+
+    // Server ignored the range request – start over.
+    if (existing > 0 && response.statusCode != 206) {
+      existing = 0;
+      await partFile.writeAsBytes(const [], flush: true);
+    }
+    final contentLength =
+        int.tryParse(response.headers.value('content-length') ?? '') ?? -1;
+    final total = contentLength > 0 ? contentLength + existing : -1;
+
+    final sink = partFile.openWrite(
+        mode: existing > 0 ? FileMode.append : FileMode.write);
+    var received = existing;
+    try {
+      await for (final chunk in response.data!.stream) {
+        task.checkStop();
+        sink.add(chunk);
+        received += chunk.length;
+        task.bytesSinceTick += chunk.length;
+        task.totalBytes = received;
+        if (total > 0) task.progress = received / total;
+      }
+    } catch (e) {
+      await sink.close();
+      _rethrowStop(task, e);
+    }
+    await sink.close();
+    task.checkStop();
+
+    task.status = DownloadStatus.merging;
+    _publish(task);
+    return _moveToOutput(partFile, job, '.mp4');
+  }
+
+  // ---------------------------------------------------------------------
+  // HLS
+  // ---------------------------------------------------------------------
+
+  Future<String> _downloadHls(_ActiveTask task, Directory tempDir) async {
+    final job = task.job;
+    final playlist = await _loadMediaPlaylist(task);
+    if (playlist.segments.isEmpty) {
+      throw 'The stream playlist has no segments';
+    }
+
+    final segments = playlist.segments;
+    task.totalSegments = segments.length;
+    task.doneSegments = segments
+        .asMap()
+        .keys
+        .where((i) => File(_segmentPath(tempDir, i)).existsSync())
+        .length;
+    task.progress = task.doneSegments / task.totalSegments;
+    _publish(task, status: DownloadStatus.downloading);
+
+    // Init segment for fMP4 streams.
+    File? initFile;
+    if (playlist.initSegmentUrl != null) {
+      initFile = File('${tempDir.path}/init.mp4');
+      if (!await initFile.exists()) {
+        final bytes = await _fetchBytes(task, playlist.initSegmentUrl!);
+        await _writeAtomically(initFile, bytes);
+      }
+    }
+
+    final keyCache = <String, Future<Uint8List>>{};
+    var nextIndex = 0;
+    Object? failure;
+    final workers = SettingsService.instance.parallelSegments;
+
+    Future<void> worker() async {
+      try {
+        await _segmentWorker(task, tempDir, segments, keyCache, () {
+          if (failure != null) return null;
+          final i = nextIndex++;
+          return i < segments.length ? i : null;
+        });
+      } catch (e) {
+        failure ??= e;
+      }
+    }
+
+    await Future.wait(List.generate(workers, (_) => worker()));
+    if (failure != null) _rethrowStop(task, failure!);
+    task.checkStop();
+
+    // Merge segments (streamed – never loads the whole video in memory).
+    task.status = DownloadStatus.merging;
+    _publish(task);
+    final merged = File('${tempDir.path}/merged.part');
+    final sink = merged.openWrite();
+    try {
+      if (initFile != null) await sink.addStream(initFile.openRead());
+      for (var i = 0; i < segments.length; i++) {
+        task.checkStop();
+        final file = File(_segmentPath(tempDir, i));
+        if (!await file.exists()) throw 'Segment $i is missing';
+        await sink.addStream(file.openRead());
+      }
+    } finally {
+      await sink.flush();
+      await sink.close();
+    }
+    return _moveToOutput(merged, job, '.mp4');
+  }
+
+  Future<void> _segmentWorker(
+    _ActiveTask task,
+    Directory tempDir,
+    List<HlsSegment> segments,
+    Map<String, Future<Uint8List>> keyCache,
+    int? Function() nextIndex,
+  ) async {
+    while (true) {
+      task.checkStop();
+      final i = nextIndex();
+      if (i == null) return;
+      final file = File(_segmentPath(tempDir, i));
+      if (await file.exists()) continue;
+
+      final segment = segments[i];
+      var bytes = await _fetchBytes(task, segment.url, countBytes: true);
+      final key = segment.key;
+      if (key != null && key.method == 'AES-128' && key.uri != null) {
+        final keyBytes =
+            await (keyCache[key.uri!] ??= _fetchBytes(task, key.uri!));
+        bytes = HlsParser.decryptAes128(
+            bytes, keyBytes, key.iv ?? HlsParser.ivFromSequence(segment.sequence));
+      }
+      await _writeAtomically(file, bytes);
+      task.doneSegments++;
+      task.progress = task.doneSegments / task.totalSegments;
+    }
+  }
+
+  String _segmentPath(Directory dir, int index) =>
+      '${dir.path}/seg_${index.toString().padLeft(5, '0')}.ts';
+
+  Future<HlsPlaylist> _loadMediaPlaylist(_ActiveTask task) async {
+    final job = task.job;
+    var url = job.url;
+    var text = await _fetchText(task, url);
+    if (!text.contains('#EXTM3U')) {
+      throw 'The stream is not a valid HLS playlist';
+    }
+
+    // Master playlist → choose a variant.
+    if (text.contains('#EXT-X-STREAM-INF')) {
+      final variants = HlsParser.parseVariants(text, url);
+      if (variants.isEmpty) throw 'No playable variants found';
+      final variant = HlsParser.pickVariant(variants, job.quality,
+          preferLowest: SettingsService.instance.downloadQuality == 'lowest');
+      url = variant.url;
+      text = await _fetchText(task, url);
+    }
+    return HlsParser.parseMediaPlaylist(text, url);
+  }
+
+  // ---------------------------------------------------------------------
+  // Networking helpers
+  // ---------------------------------------------------------------------
+
+  Map<String, String> _headersFor(DownloadJob job) => {
+        'user-agent': _defaultUserAgent,
+        'accept': '*/*',
+        for (final header in job.headers.entries)
+          header.key.toLowerCase(): header.value,
+      };
+
+  Future<String> _fetchText(_ActiveTask task, String url) async {
+    final bytes = await _fetchBytes(task, url);
+    return String.fromCharCodes(bytes);
+  }
+
+  Future<Uint8List> _fetchBytes(_ActiveTask task, String url,
+      {bool countBytes = false, int retries = 4}) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < retries; attempt++) {
+      task.checkStop();
+      var lastReceived = 0;
+      try {
+        final response = await _dio.get<List<int>>(
+          url,
+          cancelToken: task.cancelToken,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: _headersFor(task.job),
+          ),
+          onReceiveProgress: countBytes
+              ? (received, _) {
+                  final delta = received - lastReceived;
+                  lastReceived = received;
+                  if (delta > 0) {
+                    task.bytesSinceTick += delta;
+                    task.totalBytes += delta;
+                  }
+                }
+              : null,
+        );
+        final data = response.data;
+        if (data == null || data.isEmpty) throw 'Empty response';
+        return data is Uint8List ? data : Uint8List.fromList(data);
+      } catch (e) {
+        _throwIfStopped(task, e);
+        lastError = e;
+        if (e is DioException) {
+          final code = e.response?.statusCode;
+          // Client errors other than rate limiting won't fix themselves.
+          if (code != null && code >= 400 && code < 500 && code != 429) {
+            break;
           }
+        }
+        await Future.delayed(Duration(milliseconds: 800 * (attempt + 1)));
+      }
+    }
+    throw lastError ?? 'Network error';
+  }
+
+  /// Throws a stop signal if [e] was caused by pause/cancel; otherwise
+  /// returns so the caller can retry.
+  void _throwIfStopped(_ActiveTask task, Object e) {
+    if (e is _StopSignal) throw e;
+    if (task.cancelRequested) throw const _StopSignal(true);
+    if (task.pauseRequested) throw const _StopSignal(false);
+    if (e is DioException && e.type == DioExceptionType.cancel) {
+      throw const _StopSignal(false);
+    }
+  }
+
+  /// Converts Dio cancellation into a pause/cancel signal, or rethrows.
+  Never _rethrowStop(_ActiveTask task, Object e) {
+    if (e is _StopSignal) throw e;
+    if (task.cancelRequested) throw const _StopSignal(true);
+    if (task.pauseRequested) throw const _StopSignal(false);
+    if (e is DioException && e.type == DioExceptionType.cancel) {
+      throw const _StopSignal(false);
+    }
+    throw e;
+  }
+
+  Future<bool> _checkNetworkAllowed() async {
+    if (!SettingsService.instance.downloadWifiOnly) return true;
+    try {
+      final dynamic result = await Connectivity().checkConnectivity();
+      final List<dynamic> list = result is List ? result : [result];
+      return list.contains(ConnectivityResult.wifi) ||
+          list.contains(ConnectivityResult.ethernet);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Files
+  // ---------------------------------------------------------------------
+
+  Future<Directory> _jobTempDir(String key) async {
+    final base = await getApplicationSupportDirectory();
+    final dir = Directory('${base.path}/download_tmp/$key');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<void> _deleteDir(Directory dir) async {
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (e) {
+      debugPrint('Could not delete ${dir.path}: $e');
+    }
+  }
+
+  Future<void> _discardJob(String key) async {
+    try {
+      await _deleteDir(await _jobTempDir(key));
+    } catch (_) {}
+    await DownloadsManager.instance.removeJob(key);
+    DownloadsProvider.instance.removeKey(key);
+    await _cancelProgressNotification();
+  }
+
+  Future<void> _setJobStatus(String key, String status) async {
+    final job = DownloadsManager.instance.getJob(key);
+    if (job == null) return;
+    job.status = status;
+    await DownloadsManager.instance.saveJob(job);
+    DownloadsProvider.instance.update(DownloadProgress.fromJob(job));
+  }
+
+  Future<void> _writeAtomically(File file, List<int> bytes) async {
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(file.path);
+  }
+
+  String _sanitize(String name) => name
+      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  String _fileNameFor(DownloadJob job, String extension) {
+    final base = _sanitize(job.title).isEmpty ? 'video' : _sanitize(job.title);
+    final quality = job.quality.isEmpty || job.quality == 'Auto'
+        ? ''
+        : ' [${job.quality.replaceAll(RegExp(r'p$'), '')}p]';
+    final episode = job.isEpisode
+        ? ' S${job.seasonNumber.toString().padLeft(2, '0')}E${job.episodeNumber.toString().padLeft(2, '0')}'
+        : '';
+    return '$base$episode$quality$extension';
+  }
+
+  /// Moves the finished temp file into the download folder. Falls back to
+  /// copy+delete across file systems and to app storage if the chosen folder
+  /// isn't writable.
+  Future<String> _moveToOutput(
+      File source, DownloadJob job, String extension) async {
+    var dirPath = await _resolveOutputDirSilently();
+    if (job.isEpisode) {
+      final showDir = Directory('$dirPath/${_sanitize(job.title)}');
+      try {
+        if (!await showDir.exists()) await showDir.create(recursive: true);
+        dirPath = showDir.path;
+      } catch (_) {}
+    }
+
+    final name = _fileNameFor(job, extension);
+    var target = File('$dirPath/$name');
+    var counter = 1;
+    while (await target.exists()) {
+      final dot = name.lastIndexOf('.');
+      target = File(
+          '$dirPath/${name.substring(0, dot)} ($counter)${name.substring(dot)}');
+      counter++;
+    }
+
+    try {
+      await source.rename(target.path);
+    } on FileSystemException {
+      await source.copy(target.path);
+      await source.delete();
+    }
+    return target.path;
+  }
+
+  Future<bool> _isWritable(String path) async {
+    try {
+      final dir = Directory(path);
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final probe = File(
+          '${dir.path}/.moviedex_probe_${DateTime.now().microsecondsSinceEpoch}');
+      await probe.writeAsString('ok', flush: true);
+      await probe.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> _resolveOutputDirSilently() async {
+    final path = await SettingsService.instance.downloadPath;
+    if (await _isWritable(path)) return path;
+    final fallback = await SettingsService.appStorageDownloadPath();
+    if (fallback != null && await _isWritable(fallback)) return fallback;
+    throw 'The download folder is not writable';
+  }
+
+  /// Ensures the download folder is writable, asking for storage permission
+  /// only when it is actually needed and falling back to app storage.
+  Future<void> _ensureWritableOutputDir(BuildContext context) async {
+    final path = await SettingsService.instance.downloadPath;
+    if (await _isWritable(path)) return;
+
+    if (!kIsWeb && Platform.isAndroid) {
+      var sdk = 30;
+      try {
+        sdk = (await DeviceInfoPlugin().androidInfo).version.sdkInt;
+      } catch (_) {}
+
+      if (context.mounted) {
+        final proceed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Storage access needed'),
+                content: Text(
+                  'MovieDex can\'t write to "$path".\n\n'
+                  'Grant storage access, or MovieDex will save downloads in '
+                  'its own app folder instead.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Use app folder'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Grant access'),
+                  ),
+                ],
+              ),
+            ) ??
+            false;
+        if (proceed) {
+          try {
+            if (sdk >= 30) {
+              await Permission.manageExternalStorage.request();
+            } else {
+              await Permission.storage.request();
+            }
+          } catch (e) {
+            debugPrint('Permission request failed: $e');
+          }
+          if (await _isWritable(path)) return;
         }
       }
     }
 
-    // Calculate progress
-    final progress = _totalSegments > 0
-        ? (_currentSegment / _totalSegments).clamp(0.0, 1.0)
-        : 0.0;
-
-    // Ensure we have valid values
-    final speed =
-        _currentSpeed.isNaN || _currentSpeed < 0 ? 0.0 : _currentSpeed;
-    final timeRemaining = _currentTimeRemaining.inSeconds < 0
-        ? Duration.zero
-        : _currentTimeRemaining;
-
-    DownloadsProvider.instance.updateProgress(
-      _currentContent!.id,
-      progress,
-      'downloading',
-      _currentContent!.title,
-      _currentContent!.poster,
-      _currentQuality ?? '',
-      isPaused: false,
-      speed: speed,
-      timeRemaining: timeRemaining,
-    );
-
-    _showProgressNotification(
-      _currentContent!.title,
-      progress,
-      isPaused: false,
-    );
+    final fallback = await SettingsService.appStorageDownloadPath();
+    if (fallback != null && await _isWritable(fallback)) {
+      await SettingsService.instance.setDownloadPath(fallback);
+      return;
+    }
+    throw 'No writable download folder available';
   }
 
-  // Add getter for active download status
-  bool get isActive => _isActive;
+  // ---------------------------------------------------------------------
+  // Progress & notifications
+  // ---------------------------------------------------------------------
 
-  // Add getter for current download content
-  Contentclass? get currentContent => _currentContent;
+  void _startTicker() {
+    _ticker?.cancel();
+    var pingCounter = 0;
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      final task = _active;
+      if (task == null) return;
+      // Exponential moving average for a stable speed readout.
+      final instant = task.bytesSinceTick.toDouble();
+      task.bytesSinceTick = 0;
+      task.speedBytesPerSec = task.speedBytesPerSec == 0
+          ? instant
+          : task.speedBytesPerSec * 0.7 + instant * 0.3;
+      _publish(task);
+      if (++pingCounter % 30 == 0) BackgroundDownloadService.instance.ping();
+    });
+  }
 
-  // Add method to check if specific content is downloading
-  bool isDownloading(int contentId) {
-    return _isActive && _currentContent?.id == contentId;
+  Duration? _eta(_ActiveTask task) {
+    if (task.speedBytesPerSec <= 0 || task.progress <= 0) return null;
+    if (task.totalSegments > 1 && task.doneSegments > 0) {
+      final avg = task.totalBytes / task.doneSegments.clamp(1, 1 << 30);
+      final remaining = (task.totalSegments - task.doneSegments) * avg;
+      return Duration(seconds: (remaining / task.speedBytesPerSec).round());
+    }
+    if (task.progress > 0 && task.progress < 1) {
+      final total = task.totalBytes / task.progress;
+      return Duration(
+          seconds:
+              ((total - task.totalBytes) / task.speedBytesPerSec).round());
+    }
+    return null;
+  }
+
+  void _publish(_ActiveTask task, {String? status}) {
+    if (status != null) task.status = status;
+    final job = task.job;
+    final progress = DownloadProgress(
+      key: job.key,
+      contentId: job.contentId,
+      seasonNumber: job.seasonNumber,
+      episodeNumber: job.episodeNumber,
+      progress: task.progress,
+      status: task.status,
+      title: job.title,
+      poster: job.poster,
+      quality: job.quality,
+      speed: task.speedBytesPerSec / (1024 * 1024),
+      timeRemaining: _eta(task),
+    );
+    DownloadsProvider.instance.update(progress);
+    onProgressCallback?.call(task.progress);
+    _showProgressNotification(job, task);
+  }
+
+  void _report(String message) {
+    try {
+      onError?.call(message);
+    } catch (_) {}
+  }
+
+  Future<bool> _ensureNotifications() async {
+    if (_notificationsReady) return true;
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) {
+      return false;
+    }
+    try {
+      await _notifications.initialize(
+        const InitializationSettings(
+          android: AndroidInitializationSettings('@mipmap/launcher_icon'),
+          iOS: DarwinInitializationSettings(
+            requestAlertPermission: false,
+            requestBadgePermission: false,
+            requestSoundPermission: false,
+          ),
+          macOS: DarwinInitializationSettings(
+            requestAlertPermission: false,
+            requestBadgePermission: false,
+            requestSoundPermission: false,
+          ),
+        ),
+      );
+      final android = _notifications.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(const AndroidNotificationChannel(
+        BackgroundDownloadService.channelId,
+        BackgroundDownloadService.channelName,
+        description: 'Shows download progress',
+        importance: Importance.low,
+        enableVibration: false,
+        playSound: false,
+      ));
+      await android?.createNotificationChannel(const AndroidNotificationChannel(
+        'downloads_complete',
+        'Completed Downloads',
+        description: 'Download finished or failed',
+        importance: Importance.high,
+      ));
+      _notificationsReady = true;
+    } catch (e) {
+      debugPrint('Notifications unavailable: $e');
+    }
+    return _notificationsReady;
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    if (!SettingsService.instance.downloadNotifications) return;
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      if (await Permission.notification.isDenied) {
+        await Permission.notification.request();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _showProgressNotification(
+      DownloadJob job, _ActiveTask task) async {
+    if (!SettingsService.instance.downloadNotifications) return;
+    final now = DateTime.now();
+    if (now.difference(_lastNotification) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastNotification = now;
+    if (!await _ensureNotifications()) return;
+    final percent = (task.progress * 100).clamp(0, 100).toInt();
+    final body = task.status == DownloadStatus.merging
+        ? 'Finishing…'
+        : task.status == DownloadStatus.preparing
+            ? 'Preparing…'
+            : '$percent%  •  ${(task.speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s'
+                '${_queue.isNotEmpty ? '  •  ${_queue.length} queued' : ''}';
+    try {
+      await _notifications.show(
+        _progressNotificationId,
+        job.displayTitle,
+        body,
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            BackgroundDownloadService.channelId,
+            BackgroundDownloadService.channelName,
+            importance: Importance.low,
+            priority: Priority.low,
+            onlyAlertOnce: true,
+            showProgress: true,
+            maxProgress: 100,
+            progress: percent,
+            indeterminate: task.status != DownloadStatus.downloading,
+            ongoing: true,
+            autoCancel: false,
+            icon: '@mipmap/launcher_icon',
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('Progress notification failed: $e');
+    }
+  }
+
+  Future<void> _cancelProgressNotification() async {
+    if (!_notificationsReady) return;
+    try {
+      await _notifications.cancel(_progressNotificationId);
+    } catch (_) {}
+  }
+
+  Future<void> _showResultNotification(DownloadJob job,
+      {required bool success, String? filePath, String? error}) async {
+    await _cancelProgressNotification();
+    if (!SettingsService.instance.downloadNotifications) return;
+    if (!await _ensureNotifications()) return;
+    try {
+      await _notifications.show(
+        _resultNotificationBase + (job.key.hashCode & 0xffff),
+        success ? 'Download complete' : 'Download failed',
+        success ? job.displayTitle : '${job.displayTitle}: $error',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'downloads_complete',
+            'Completed Downloads',
+            importance: Importance.high,
+            priority: Priority.high,
+            icon: '@mipmap/launcher_icon',
+          ),
+        ),
+        payload: filePath,
+      );
+    } catch (e) {
+      debugPrint('Result notification failed: $e');
+    }
+  }
+
+  String _friendlyError(Object e) {
+    if (e is DioException) {
+      final code = e.response?.statusCode;
+      if (code == 403 || code == 401) {
+        return 'The server refused the request (HTTP $code). The stream link '
+            'may have expired – try another server.';
+      }
+      if (code == 404) return 'The stream was not found (HTTP 404)';
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.sendTimeout:
+          return 'The connection timed out';
+        case DioExceptionType.connectionError:
+          return 'No internet connection';
+        default:
+          return e.message ?? 'Network error';
+      }
+    }
+    if (e is FileSystemException) {
+      return 'Storage error: ${e.osError?.message ?? e.message}';
+    }
+    return e.toString();
   }
 }

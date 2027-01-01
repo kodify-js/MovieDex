@@ -50,3 +50,10 @@ app.*.map.json
 # Firebase configuration
 firebase.json
 lib/firebase_options.dart
+
+# Local build secrets (see env.example.json)
+env.json
+*.env.json
+
+# Gradle build output
+/android/build/

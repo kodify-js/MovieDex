@@ -1,250 +1,179 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/class/episode_class.dart';
-import 'dart:ui';
+import 'package:moviedex/components/cached_poster.dart';
+import 'package:moviedex/utils/app_icons.dart';
+import 'package:moviedex/widgets/motion.dart';
 
-class EpisodeListForPlayer extends StatefulWidget {
+class EpisodeListForPlayer extends StatelessWidget {
+  final int season;
   final int? currentEpisode;
-  final Function(int) onEpisodeSelected;
   final List<Episode> episodes;
-  final bool hasNextEpisode;
+  final bool autoplay;
+  final ValueChanged<bool> onAutoplayChanged;
+  final ValueChanged<Episode> onEpisodeSelected;
+  final VoidCallback onClose;
 
   const EpisodeListForPlayer({
-    Key? key,
+    super.key,
+    required this.season,
     this.currentEpisode,
-    required this.onEpisodeSelected,
     required this.episodes,
-    this.hasNextEpisode = false,
-  }) : super(key: key);
-
-  @override
-  State<EpisodeListForPlayer> createState() => _EpisodeListForPlayerState();
-}
-
-class _EpisodeListForPlayerState extends State<EpisodeListForPlayer> {
-  Widget _buildEpisodeThumbnail(Episode episode, bool isCurrentEpisode) {
-    return Stack(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: episode.image.isNotEmpty
-            ? Image.network(
-                episode.image,
-                width: 160,
-                height: 90,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => _buildPlaceholder(),
-              )
-            : _buildPlaceholder(),
-        ),
-        if (isCurrentEpisode)
-          Positioned.fill(
-            child: Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withOpacity(0.3),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Center(
-                child: Icon(
-                  Icons.play_arrow,
-                  color: Colors.white,
-                  size: 40,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildPlaceholder() {
-    return Container(
-      width: 160,
-      height: 90,
-      color: Colors.grey[900],
-      child: Center(
-        child: Icon(
-          Icons.movie_outlined,
-          size: 40,
-          color: Colors.grey[600],
-        ),
-      ),
-    );
-  }
+    required this.autoplay,
+    required this.onAutoplayChanged,
+    required this.onEpisodeSelected,
+    required this.onClose,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 350, // Increased width for better visibility
-      decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.95),
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(20),
-          bottomLeft: Radius.circular(20),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final width = (MediaQuery.sizeOf(context).width * 0.85).clamp(0.0, 360.0);
+    final thumbnailWidth = width * 0.38;
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 1, end: 0),
+        duration: Motion.of(context, Motion.medium),
+        curve: Motion.enter,
+        builder: (_, offset, child) => FractionalTranslation(
+          translation: Offset(offset, 0),
+          child: child,
         ),
-        border: Border.all(
-          color: Colors.white.withOpacity(0.1),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        children: [
-          // Header with blur effect
-          ClipRRect(
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(20),
-            ),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.1),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: Colors.white.withOpacity(0.1),
+        child: SizedBox(
+          width: width,
+          height: double.infinity,
+          child: Material(
+            color: scheme.surfaceContainerHigh,
+            borderRadius:
+                const BorderRadius.horizontal(left: Radius.circular(16)),
+            clipBehavior: Clip.antiAlias,
+            child: SafeArea(
+              left: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Season $season episodes',
+                            style: theme.textTheme.titleLarge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close episodes',
+                          onPressed: onClose,
+                          icon: const Icon(AppIcons.close),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                child: Row(
-                  children: [
-                    const Text(
-                      'Episodes',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white),
-                      onPressed: () => widget.onEpisodeSelected(-1),
-                      tooltip: 'Close episodes list',
-                    ),
-                  ],
-                ),
+                  SwitchListTile(
+                    title: const Text('Autoplay next episode'),
+                    value: autoplay,
+                    onChanged: onAutoplayChanged,
+                  ),
+                  Expanded(
+                    child: episodes.isEmpty
+                        ? const Center(child: Text('Episode list unavailable'))
+                        // The rows paint their color on the nearest Material, so
+                        // it has to scroll and clip with the list.
+                        : Material(
+                            type: MaterialType.transparency,
+                            child: ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                              itemCount: episodes.length,
+                              itemBuilder: (context, index) => _episodeRow(
+                                context,
+                                episodes[index],
+                                thumbnailWidth,
+                              ),
+                            ),
+                          ),
+                  ),
+                ],
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
 
-          // Episode list
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: widget.episodes.length,
-              itemBuilder: (context, index) {
-                final episode = widget.episodes[index];
-                final isCurrentEpisode = widget.currentEpisode == episode.episode;
-                
-                return Container(
-                  margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: isCurrentEpisode 
-                        ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                        : Colors.transparent,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: () => widget.onEpisodeSelected(episode.episode),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Row(
-                          children: [
-                            _buildEpisodeThumbnail(episode, isCurrentEpisode),
-                            const SizedBox(width: 12),
-                            
-                            // Episode info
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary
-                                              .withOpacity(0.2),
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                        child: Text(
-                                          'EP ${episode.episode}',
-                                          style: TextStyle(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                      if (isCurrentEpisode) ...[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: const Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                Icons.play_arrow,
-                                                color: Colors.white,
-                                                size: 12,
-                                              ),
-                                              Text(
-                                                'PLAYING',
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    episode.name,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+  Widget _episodeRow(BuildContext context, Episode episode, double width) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final current = currentEpisode == episode.episode;
+    final radius = BorderRadius.circular(10);
+    return Semantics(
+      selected: current,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: current ? scheme.primary.withValues(alpha: 0.16) : null,
+            borderRadius: radius,
+          ),
+          child: InkWell(
+            borderRadius: radius,
+            onTap: () => onEpisodeSelected(episode),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CachedPoster(
+                        imageUrl: episode.image,
+                        width: width,
+                        height: width * 9 / 16,
+                        borderRadius: BorderRadius.circular(8),
+                        showPlaceholder: false,
                       ),
+                      if (current)
+                        const Icon(AppIcons.playCircleFill,
+                            color: Colors.white),
+                    ],
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          current
+                              ? 'Episode ${episode.episode} · Playing'
+                              : 'Episode ${episode.episode}',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: current
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          episode.name,
+                          style: theme.textTheme.bodyMedium,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
                   ),
-                );
-              },
+                ],
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:moviedex/widgets/skeletons.dart';
 
 class DownloadPoster extends StatelessWidget {
   final String posterUrl;
@@ -8,7 +9,7 @@ class DownloadPoster extends StatelessWidget {
   final String downloadPath;
   final double width;
   final double height;
-  
+
   const DownloadPoster({
     super.key,
     required this.posterUrl,
@@ -31,9 +32,10 @@ class DownloadPoster extends StatelessWidget {
             height: height,
             fit: BoxFit.cover,
             cacheManager: DefaultCacheManager(),
-            placeholder: (context, url) => Container(
-              color: Colors.grey[850],
-              child: const Center(child: CircularProgressIndicator()),
+            memCacheWidth:
+                (width * MediaQuery.devicePixelRatioOf(context)).round(),
+            placeholder: (context, url) => Skeleton(
+              child: SkeletonBox(width: width, height: height, radius: 0),
             ),
             errorWidget: (context, url, error) => Container(
               color: Colors.grey[850],
@@ -41,7 +43,7 @@ class DownloadPoster extends StatelessWidget {
             ),
           ),
         ),
-        
+
         // Download progress overlay
         if (progress < 1.0)
           Positioned.fill(
@@ -55,7 +57,7 @@ class DownloadPoster extends StatelessWidget {
               ),
             ),
           ),
-          
+
         // Download status indicators
         Positioned(
           right: 8,
@@ -94,13 +96,13 @@ class _DownloadProgressPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     // Gray background
     final bgPaint = Paint()
-      ..color = Colors.grey.withOpacity(0.3)
+      ..color = Colors.grey.withValues(alpha: 0.3)
       ..style = PaintingStyle.fill;
     canvas.drawRect(Offset.zero & size, bgPaint);
 
     // Colored progress
     final progressPaint = Paint()
-      ..color = primaryColor.withOpacity(0.5)
+      ..color = primaryColor.withValues(alpha: 0.5)
       ..style = PaintingStyle.fill;
     canvas.drawRect(
       Offset.zero & Size(size.width, size.height * progress),

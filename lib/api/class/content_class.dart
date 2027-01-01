@@ -1,4 +1,5 @@
 import 'package:hive/hive.dart';
+import 'package:moviedex/utils/utils.dart';
 
 part 'content_class.g.dart';
 
@@ -55,6 +56,18 @@ class Contentclass {
     this.releaseDate,
   });
 
+  /// TMDB has no anime type: anime is Animation made in Japanese.
+  bool get isAnime => genres.contains('Animation') && language == animeLanguage;
+
+  /// Release year of the movie, or of [season] for a show.
+  int? releaseYear({int? season}) {
+    var date = season == null || season == 1 ? releaseDate : null;
+    for (final item in seasons ?? const <Season>[]) {
+      if (item.season == season) date = item.airDate ?? date;
+    }
+    return DateTime.tryParse(date ?? '')?.year;
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -70,6 +83,32 @@ class Contentclass {
       'seasons': seasons?.map((s) => s.toJson()).toList(),
       'releaseDate': releaseDate,
     };
+  }
+
+  /// Rebuilds content stored by [toJson] in the Hive cache, where nested maps
+  /// lose their key types.
+  factory Contentclass.fromCache(Map<dynamic, dynamic> data) {
+    final seasons = data['seasons'] as List?;
+    return Contentclass(
+      id: data['id'],
+      backdrop: data['backdrop'],
+      title: data['title'],
+      language: data['language'],
+      genres: List<String>.from(data['genres'] ?? []),
+      type: data['type'],
+      description: data['description'],
+      poster: data['poster'],
+      logoPath: data['logoPath'],
+      rating: (data['rating'] as num?)?.toDouble(),
+      releaseDate: data['releaseDate'],
+      seasons: seasons == null
+          ? null
+          : [
+              for (final s in seasons)
+                Season(
+                    id: s['id'], season: s['season'], airDate: s['airDate']),
+            ],
+    );
   }
 
   factory Contentclass.fromJson(Map<String, dynamic> json) {

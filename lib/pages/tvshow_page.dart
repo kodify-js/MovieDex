@@ -1,78 +1,70 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/api.dart';
 import 'package:moviedex/utils/utils.dart';
-import 'package:moviedex/components/carousel.dart';
-import 'package:moviedex/components/horizontal_scroll_list.dart';
-import 'package:moviedex/pages/search_page.dart';
+import 'package:moviedex/widgets/browse_view.dart';
+
+/// TV Shows tab.
 class Tvshows extends StatefulWidget {
-  const Tvshows({super.key});
+  /// Shows only anime.
+  final bool anime;
+  const Tvshows({super.key, this.anime = false});
   @override
   State<Tvshows> createState() => _TvshowsState();
 }
 
-class _TvshowsState extends State<Tvshows>{
-  Api api = Api();
-  @override
-  Widget build(BuildContext context){
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("MovieDex",style: TextStyle(
-          fontWeight: FontWeight.bold,
-        ),
-        ),
-        actions: [
-          IconButton(onPressed: (){
-            Navigator.of(context).push(MaterialPageRoute(builder: (context) => const SearchPage()));
-          }, icon: Icon(Icons.search)),
-        ],
-      ),
-      body: FutureBuilder(
-          future: api.getPopular(type: ContentType.tv.value ,language: "en"),
-          builder: (context,snapshot) {
-            if(snapshot.connectionState == ConnectionState.waiting){
-              return const Center(
-                child: CircularProgressIndicator.adaptive(),
-              );
-            }
-            if(snapshot.hasError){
-              return Center(
-                child: Text(snapshot.error.toString(),style: TextStyle(fontSize: 24,fontWeight: FontWeight.bold),),
-              );
-            }
-            final data = snapshot.data!;
-            return SingleChildScrollView(
-              scrollDirection: Axis.vertical,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // main card
-                  Carousel(data: data),
-                  Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Column(
-                      children: [
-                        HorizontalScrollList(
-                          title: "Trending Tv Shows",
-                          fetchMovies: () => api.getTrending(type: ContentType.tv.value, language: "en"),
-                          showNumber: true,
-                        ),
-                        ListView.builder(
-                          shrinkWrap: true,
-                          physics: NeverScrollableScrollPhysics(), // Disable ListView scrolling
-                          itemCount: tvGenres.length,
-                          itemBuilder: (context, index) {
-                            return HorizontalScrollList(title: tvGenres[index]['name'], fetchMovies: () => api.getGenresContent(type: ContentType.tv.value, id: tvGenres[index]['id']));
-                          }
-                        ),
-                      ],
-                    ),
-                  )
-                ],
-              ),
-            );
-          },
-        )
-    );
-    }
-}
+class _TvshowsState extends State<Tvshows> {
+  final Api api = Api();
 
+  late final List<BrowseRow> _rows = [
+    BrowseRow(
+      'Trending TV Shows',
+      () => api.getTrending(type: ContentType.tv.value, language: 'en'),
+      ranked: true,
+    ),
+    BrowseRow(
+      'Popular',
+      () => api.getPopular(type: ContentType.tv.value, language: 'en'),
+    ),
+    for (final genre in tvGenres)
+      BrowseRow(
+        genre['name'] as String,
+        () => api.getGenresContent(type: ContentType.tv.value, id: genre['id']),
+      ),
+  ];
+
+  late final List<BrowseRow> _animeRows = [
+    BrowseRow(
+      'Airing now',
+      () => api.getAnime(
+          type: ContentType.tv.value, chart: AnimeChart.airing),
+      ranked: true,
+    ),
+    BrowseRow(
+      'Top rated',
+      () => api.getAnime(
+          type: ContentType.tv.value, chart: AnimeChart.topRated),
+    ),
+    for (final genre in animeTvGenres)
+      BrowseRow(
+        genre.name,
+        () => api.getAnime(type: ContentType.tv.value, genre: genre.id),
+      ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.anime) {
+      return BrowseView(
+        key: const ValueKey('anime'),
+        fetchFeatured: () => api.getAnime(type: ContentType.tv.value),
+        rows: _animeRows,
+      );
+    }
+    return BrowseView(
+      key: const ValueKey('all'),
+      fetchFeatured: () =>
+          api.getPopular(type: ContentType.tv.value, language: 'en'),
+      rows: _rows,
+    );
+  }
+}

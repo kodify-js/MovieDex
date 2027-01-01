@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:appwrite/appwrite.dart';
-import 'package:moviedex/services/connectivity_service.dart';
 import 'dart:io';
 
 class ErrorHandlers {
@@ -13,7 +12,7 @@ class ErrorHandlers {
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.all(16),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(22),
         ),
       ),
     );
@@ -27,7 +26,7 @@ class ErrorHandlers {
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.all(16),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(22),
         ),
       ),
     );

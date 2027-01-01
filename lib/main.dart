@@ -12,105 +12,127 @@
  * - Theme and UI management
  * - Navigation structure
  */
+import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:moviedex/api/models/cache_model.dart';
-import 'package:moviedex/models/download_state_model.dart';
-import 'package:moviedex/pages/info_page.dart';
-import 'package:moviedex/pages/movie_page.dart';
+import 'package:fvp/fvp.dart' as fvp;
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:moviedex/pages/profile_page.dart';
-import 'package:moviedex/pages/tvshow_page.dart';
-import 'package:moviedex/providers/downloads_provider.dart';
-import 'package:moviedex/models/downloads_manager.dart';
-import 'package:moviedex/services/list_service.dart';
-import 'package:provider/provider.dart';
-import 'package:moviedex/providers/theme_provider.dart';
-import 'package:moviedex/services/cache_service.dart';
 import 'package:moviedex/api/class/content_class.dart';
-import 'package:moviedex/services/watch_history_service.dart';
+import 'package:moviedex/api/models/cache_model.dart';
 import 'package:moviedex/api/models/list_item_model.dart';
+import 'package:moviedex/models/download_state_model.dart';
+import 'package:moviedex/models/downloads_manager.dart';
+import 'package:moviedex/pages/home_page.dart';
+import 'package:moviedex/pages/info_page.dart';
 import 'package:moviedex/pages/splash_screen.dart';
-import 'package:moviedex/components/responsive_navigation.dart';
+import 'package:moviedex/providers/downloads_provider.dart';
+import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/background_download_service.dart';
+import 'package:moviedex/services/cache_service.dart';
+import 'package:moviedex/services/content_store.dart';
+import 'package:moviedex/services/hive_helper.dart';
+import 'package:moviedex/services/list_service.dart';
+import 'package:moviedex/services/m3u8_downloader_service.dart';
+import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/update_service.dart';
+import 'package:moviedex/services/watch_history_service.dart';
+import 'package:moviedex/utils/orientation.dart';
+import 'package:provider/provider.dart';
 
-/// Initialize core application services in required order
+export 'package:moviedex/pages/home_page.dart' show HomePage;
+
+/// Initialize core application services in required order.
+///
+/// Every step is isolated and time-limited: a corrupted box or a slow
+/// network call can no longer prevent the app from starting.
 Future<void> initializeServices() async {
-  try {
-    await Hive.initFlutter();
-    _registerHiveAdapters();
-
-    // Initialize critical services first
-    await Hive.openBox('settings');
-
-    // Initialize services in dependency order with error handling
-    await _initializeWithFallback(() => ListService.instance.init());
-    await _initializeWithFallback(() => WatchHistoryService.instance.init());
-    await _initializeWithFallback(() => CacheService().init());
-    await _initializeWithFallback(() => DownloadsManager.instance.init());
-
-    // Initialize background service only when app is actively opened
-    // Don't auto-start on boot to prevent crashes
-    await _initializeWithFallback(
-        () => BackgroundDownloadService.instance.init());
-  } catch (e) {
-    debugPrint('Error initializing services: $e');
-    // Continue with app startup even if some services fail
-  }
+  await _step('settings', () async {
+    await HiveHelper.openBox('settings');
+    await SettingsService.instance.init();
+  });
+  await _step('content store', () => HiveHelper.openBox(ContentStore.boxName));
+  await _step('update service', () => UpdateService.instance.initialize());
+  await _step('list service', () => ListService.instance.init());
+  await _step('watch history', () => WatchHistoryService.instance.init());
+  await _step('cache', () => CacheService().init());
+  await _step('downloads', () => DownloadsManager.instance.init());
+  await _step('download jobs',
+      () => M3U8DownloaderService().restorePendingJobs());
+  // Only configures the keep-alive service; it is started when a download
+  // begins and is never started on boot.
+  await _step(
+      'background service', () => BackgroundDownloadService.instance.init());
 }
 
-Future<void> _initializeWithFallback(
-    Future<void> Function() initFunction) async {
+Future<void> _step(String name, Future<void> Function() action) async {
   try {
-    await initFunction();
-  } catch (e) {
-    debugPrint('Service initialization failed: $e');
-    // Continue with app startup
+    await action().timeout(const Duration(seconds: 10));
+  } catch (e, stack) {
+    debugPrint('Service "$name" failed to initialize: $e');
+    if (kDebugMode) debugPrint('$stack');
   }
 }
 
 void _registerHiveAdapters() {
-  try {
-    if (!Hive.isAdapterRegistered(1)) {
-      Hive.registerAdapter(CacheModelAdapter());
+  void register<T>(TypeAdapter<T> adapter) {
+    try {
+      if (!Hive.isAdapterRegistered(adapter.typeId)) {
+        Hive.registerAdapter<T>(adapter);
+      }
+    } catch (e) {
+      debugPrint('Error registering Hive adapter ${adapter.typeId}: $e');
     }
-    if (!Hive.isAdapterRegistered(2)) {
-      Hive.registerAdapter(ContentclassAdapter());
-    }
-    if (!Hive.isAdapterRegistered(3)) {
-      Hive.registerAdapter(SeasonAdapter());
-    }
-    if (!Hive.isAdapterRegistered(4)) {
-      Hive.registerAdapter(ListItemAdapter());
-    }
-    if (!Hive.isAdapterRegistered(5)) {
-      Hive.registerAdapter(DownloadItemAdapter());
-    }
-    if (!Hive.isAdapterRegistered(6)) {
-      Hive.registerAdapter(DownloadStateAdapter());
-    }
-  } catch (e) {
-    debugPrint('Error registering Hive adapters: $e');
   }
+
+  register(CacheModelAdapter());
+  register(ContentclassAdapter());
+  register(SeasonAdapter());
+  register(ListItemAdapter());
+  register(DownloadItemAdapter());
+  register(DownloadStateAdapter());
 }
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  await runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Hive early so UpdateService can use it
-  await Hive.initFlutter();
-  _registerHiveAdapters();
+    // video_player has no Linux backend of its own. Other platforms keep
+    // their existing implementation.
+    if (!kIsWeb) {
+      fvp.registerWith(options: {
+        'platforms': ['linux'],
+      });
+    }
 
-  // Initialize update service with error handling
-  try {
-    await UpdateService.instance.initialize();
-  } catch (e) {
-    debugPrint('Update service initialization failed: $e');
-  }
+    // Never let an uncaught error take the whole app down.
+    FlutterError.onError = (details) {
+      FlutterError.presentError(details);
+    };
+    PlatformDispatcher.instance.onError = (error, stack) {
+      debugPrint('Uncaught platform error: $error\n$stack');
+      return true;
+    };
+    if (kReleaseMode) {
+      ErrorWidget.builder = (details) => const Material(
+            color: Colors.transparent,
+            child: Center(
+              child: Icon(AppIcons.brokenImage, color: Colors.white38),
+            ),
+          );
+    }
 
-  await initializeServices();
+    await Hive.initFlutter();
+    _registerHiveAdapters();
+    await initializeServices();
+    await applyOrientationPolicy();
 
-  runApp(const MyApp());
+    runApp(const MyApp());
+  }, (error, stack) {
+    debugPrint('Uncaught zone error: $error\n$stack');
+  });
 }
 
 class MyApp extends StatefulWidget {
@@ -120,10 +142,25 @@ class MyApp extends StatefulWidget {
   State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> {
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(WatchHistoryService.instance.syncContinueWatching());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(WatchHistoryService.instance.syncContinueWatching());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   // Add a global navigator key
@@ -136,20 +173,38 @@ class _MyAppState extends State<MyApp> {
       providers: [
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider.value(value: DownloadsProvider.instance),
+        ChangeNotifierProvider.value(value: DownloadsManager.instance),
+        ChangeNotifierProvider.value(value: SettingsService.instance),
       ],
-      child: Consumer<ThemeProvider>(
-        builder: (context, themeProvider, child) => MaterialApp(
+      child: Consumer2<ThemeProvider, SettingsService>(
+        builder: (context, themeProvider, settings, child) => MaterialApp(
           title: 'MovieDex',
           debugShowCheckedModeBanner: false,
-          theme: themeProvider.getTheme(context),
+          theme: themeProvider.getTheme(context,
+              glass: settings.glassStrength),
+          themeAnimationDuration: settings.reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 250),
+          builder: (context, child) {
+            final media = MediaQuery.of(context);
+            final scale = settings.textScale;
+            return MediaQuery(
+              data: media.copyWith(
+                textScaler: TextScaler.linear(
+                    (media.textScaler.scale(1.0) * scale).clamp(0.8, 1.6)),
+                disableAnimations:
+                    media.disableAnimations || settings.reduceMotion,
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           navigatorKey: navigatorKey,
           initialRoute: '/',
           routes: {
             '/': (context) => const SplashScreen(),
           },
-          onGenerateRoute: (settings) {
-            print('onGenerateRoute called with: ${settings.name}');
-
+          onGenerateRoute: (routeSettings) {
+            final settings = routeSettings;
             if (settings.name == '/home') {
               return MaterialPageRoute(
                 builder: (context) => const HomePage(),
@@ -171,7 +226,7 @@ class _MyAppState extends State<MyApp> {
                   );
                 }
               } catch (e) {
-                print('Error parsing movie route: $e');
+                debugPrint('Error parsing movie route: $e');
               }
             }
 
@@ -190,7 +245,7 @@ class _MyAppState extends State<MyApp> {
                   );
                 }
               } catch (e) {
-                print('Error parsing TV route: $e');
+                debugPrint('Error parsing TV route: $e');
               }
             }
 
@@ -199,8 +254,8 @@ class _MyAppState extends State<MyApp> {
               builder: (context) => const HomePage(),
             );
           },
-          onUnknownRoute: (settings) {
-            print('onUnknownRoute called with: ${settings.name}');
+          onUnknownRoute: (routeSettings) {
+            final settings = routeSettings;
             // Handle deep links that come through as unknown routes
             final routeName = settings.name;
 
@@ -221,7 +276,7 @@ class _MyAppState extends State<MyApp> {
                   );
                 }
               } catch (e) {
-                print('Error parsing movie deep link: $e');
+                debugPrint('Error parsing movie deep link: $e');
               }
             }
 
@@ -242,7 +297,7 @@ class _MyAppState extends State<MyApp> {
                   );
                 }
               } catch (e) {
-                print('Error parsing TV deep link: $e');
+                debugPrint('Error parsing TV deep link: $e');
               }
             }
 
@@ -290,71 +345,5 @@ class _DeepLinkHandlerState extends State<DeepLinkHandler> {
       return const SplashScreen();
     }
     return widget.child;
-  }
-}
-
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
-  int currentIndex = 0;
-  final List<Widget> _pages = const [
-    Movie(),
-    Tvshows(),
-    ProfilePage(),
-  ];
-
-  final List<NavigationDestination> _navItems = const [
-    NavigationDestination(
-      icon: Icon(Icons.movie_outlined),
-      selectedIcon: Icon(Icons.movie_rounded),
-      label: 'Movies',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.tv_outlined),
-      selectedIcon: Icon(Icons.tv_rounded),
-      label: 'TV Shows',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.person_outline_rounded),
-      selectedIcon: Icon(Icons.person_rounded),
-      label: 'Profile',
-    ),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final isDesktop = width > 800;
-
-    return Scaffold(
-      body: Row(
-        children: [
-          if (isDesktop)
-            ResponsiveNavigation(
-              currentIndex: currentIndex,
-              onTap: (index) => setState(() => currentIndex = index),
-              items: _navItems,
-            ),
-          Expanded(
-            child: IndexedStack(
-              index: currentIndex,
-              children: _pages,
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: !isDesktop
-          ? ResponsiveNavigation(
-              currentIndex: currentIndex,
-              onTap: (index) => setState(() => currentIndex = index),
-              items: _navItems,
-            )
-          : null,
-    );
   }
 }

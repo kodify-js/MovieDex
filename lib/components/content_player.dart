@@ -19,25 +19,34 @@
  */
 
 import 'dart:async';
-import 'dart:convert'; // Add this import for base64Encode
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
+import 'package:moviedex/services/hive_helper.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/class/server_class.dart';
 import 'package:moviedex/api/class/source_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
 import 'package:moviedex/components/episode_list_player.dart';
+import 'package:moviedex/pages/embed_player_page.dart';
+import 'package:moviedex/pages/local_player_page.dart'
+    show PlayerControls, PlayerHud;
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/utils.dart';
 import 'package:video_player/video_player.dart';
 import 'package:flutter/services.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/components/next_episode_button.dart';
-import 'package:moviedex/services/proxy_service.dart';
+import 'package:moviedex/services/m3u_playlist.dart';
+import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/services/system_media_playback.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:zoom_widget/zoom_widget.dart';
+import 'package:moviedex/widgets/player_keyboard.dart';
+import 'package:moviedex/widgets/player_tap_area.dart';
 import '../api/class/subtitle_class.dart';
 import '../services/subtitle_service.dart';
+import '../widgets/player_waiting.dart';
+import '../widgets/motion.dart';
 
 // Add window_manager import for desktop platforms
 import 'package:window_manager/window_manager.dart';
@@ -55,6 +64,8 @@ class ContentPlayer extends StatefulWidget {
 
   /// Current episode number for TV shows
   final int? currentEpisode;
+  final int? currentSeason;
+  final bool resumeFromProgress;
 
   /// Content title
   final String title;
@@ -63,19 +74,23 @@ class ContentPlayer extends StatefulWidget {
   final List<Episode>? episodes;
 
   /// Callback when episode is selected
-  final Function(int)? onEpisodeSelected;
-
-  final Function(int)? onNextEpisode;
-  final Function(int)? onPreviousEpisode;
-  final bool hasNextEpisode;
-  final bool hasPreviousEpisode;
+  final ValueChanged<Episode>? onEpisodeSelected;
+  final Episode? nextEpisode;
+  final Episode? previousEpisode;
 
   final List<SubtitleClass>? subtitles;
 
   final List<ServerClass> servers;
   final Function(int)? onServerChanged;
   final Function(int)? onActiveServerReset;
+  final ValueChanged<int>? onPlaybackReady;
   final int currentServerIndex;
+
+  /// Where to start instead of the saved position.
+  final Duration? startPosition;
+
+  /// Continues in the web player from the given position.
+  final ValueChanged<Duration?>? onUseWebPlayer;
 
   const ContentPlayer({
     super.key,
@@ -83,18 +98,21 @@ class ContentPlayer extends StatefulWidget {
     required this.streams,
     required this.contentType,
     this.currentEpisode,
+    this.currentSeason,
+    this.resumeFromProgress = false,
     required this.title,
     this.episodes,
-    this.onEpisodeSelected, // Add this to constructor
-    this.onNextEpisode,
-    this.onPreviousEpisode,
-    this.hasNextEpisode = false,
-    this.hasPreviousEpisode = false,
+    this.onEpisodeSelected,
+    this.nextEpisode,
+    this.previousEpisode,
     this.subtitles,
     required this.servers,
     this.onServerChanged,
     this.onActiveServerReset,
+    this.onPlaybackReady,
     required this.currentServerIndex,
+    this.startPosition,
+    this.onUseWebPlayer,
   });
 
   @override
@@ -106,6 +124,8 @@ class _ContentPlayerState extends State<ContentPlayer>
   // Add WidgetsBindingObserver mixin
   // Controller and state variables
   VideoPlayerController? _controller;
+  final _systemMedia = SystemMediaPlayback();
+  int _playbackRequest = 0;
   Timer? _hideTimer;
   bool _isPlaying = false;
   bool _isCountrollesVisible = true;
@@ -118,6 +138,13 @@ class _ContentPlayerState extends State<ContentPlayer>
   String _settingsPage = 'main';
   Duration? _duration;
   Duration? _position;
+  Duration? _lastSavedPosition;
+  bool _canSaveProgress = false;
+  bool _hasStartedPlayback = false;
+
+  /// Don't start by itself once loaded: the web player took over meanwhile.
+  bool _holdPlayback = false;
+  bool _historyRecorded = false;
   var _progress = 0.0;
   var _bufferingProgress = 0.0;
   List settingElements = [
@@ -133,15 +160,13 @@ class _ContentPlayerState extends State<ContentPlayer>
   late Animation<double> _seekIconAnimation;
   late Animation<double> _seekTextAnimation;
   bool _isDraggingSlider = false;
-  double _dragProgress = 0.0;
 
-  // Add new variables for double tap
-  Timer? _doubleTapTimer;
+  // Where the latest unfinished seek is heading; quick seeks add up from here.
+  Duration? _seekTarget;
 
   // Add these new variables
   int _consecutiveTaps = 0;
   Timer? _consecutiveTapTimer;
-  bool _isShowingSeekIndicator = false;
 
   // Add new variables for playback speed
   double _playbackSpeed = 1.0;
@@ -159,12 +184,6 @@ class _ContentPlayerState extends State<ContentPlayer>
   // Add new variable for initialization state
   bool _isInitialized = false;
 
-  // Add new animation controllers
-  late AnimationController _forwardAnimationController;
-  late AnimationController _rewindAnimationController;
-  late Animation<double> _forwardRotation;
-  late Animation<double> _rewindRotation;
-
   // Add new animation controllers for double tap indicators
   late AnimationController _seekForwardAnimationController;
   late AnimationController _seekRewindAnimationController;
@@ -175,12 +194,15 @@ class _ContentPlayerState extends State<ContentPlayer>
   late Box _settingsBox;
   bool _useCustomProxy = false;
   bool _autoPlayNext = true;
+  bool _autoAdvanceDismissed = false;
+  bool _nearEpisodeEnd = false;
+  bool _completed = false;
+  bool _appIsActive = true;
+  bool _resumeOnForeground = false;
+  bool _switchingEpisode = false;
   bool _useHardwareDecoding = true;
   String _defaultQuality = 'Auto';
   String _preferredLanguage = 'original';
-  String _preferredServer = '';
-
-  late Box? storage;
 
   // Add lock state
   bool _isLocked = false;
@@ -192,19 +214,37 @@ class _ContentPlayerState extends State<ContentPlayer>
   bool _subtitlesEnabled = true;
 
   String? _currentPlaybackUrl; // Track current playback URL for reinitializing
+  final Set<String> _failedPlaybackUrls = {};
+  bool _loggedControllerError = false;
 
   // Add new variables for volume control
   double _volume = 1.0;
   bool _isMuted = false;
 
-  // Add new variable for keyboard focus
+  /// Short feedback for a keyboard shortcut ("40%").
+  ({IconData icon, String text, double? level})? _hud;
+  Timer? _hudTimer;
+
+  /// The track to restore when subtitles are turned back on.
+  SubtitleClass? _lastSubtitle;
+
   final FocusNode _playerFocusNode = FocusNode();
 
   // Add flag to track if we're on a desktop platform
-  bool get _isDesktopPlatform =>
-      Theme.of(context).platform == TargetPlatform.windows ||
-      Theme.of(context).platform == TargetPlatform.linux ||
-      Theme.of(context).platform == TargetPlatform.macOS;
+  bool _isDesktopPlatform = false;
+  WindowListener? _windowListener;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isDesktopPlatform = switch (Theme.of(context).platform) {
+      TargetPlatform.windows ||
+      TargetPlatform.linux ||
+      TargetPlatform.macOS =>
+        true,
+      _ => false,
+    };
+  }
 
   // Store pre-fullscreen window bounds
   Rect? _windowBoundsBeforeFullScreen;
@@ -221,45 +261,116 @@ class _ContentPlayerState extends State<ContentPlayer>
     }
   }
 
-  void _onControllerUpdate() async {
-    if (!mounted ||
-        _controller == null ||
-        !_controller!.value.isInitialized ||
-        _isDraggingSlider) return;
+  int? get _playbackSeason =>
+      widget.contentType == 'tv' ? widget.currentSeason ?? 1 : null;
 
-    final duration = _controller!.value.duration;
-    final position = _controller!.value.position;
+  int? get _playbackEpisode =>
+      widget.contentType == 'tv' ? widget.currentEpisode ?? 1 : null;
 
-    // Add to history when user starts watching (after 30 seconds)
-    if (position.inSeconds == 30) {
-      await WatchHistoryService.instance.addToHistory(widget.data);
+  Future<void> _savePlaybackProgress({bool flush = false}) async {
+    final value = _controller?.value;
+    if (!_canSaveProgress ||
+        value == null ||
+        !value.isInitialized ||
+        value.duration <= Duration.zero ||
+        SettingsService.instance.isIncognito) {
+      return;
     }
-    // Update values only if they have changed
-    if (duration != _duration || position != _position) {
+    final position = value.position;
+    final previous = _lastSavedPosition;
+    if (position == previous ||
+        (previous == null && position <= Duration.zero)) {
+      if (flush) WatchHistoryService.instance.flushPendingProgressSync();
+      return;
+    }
+    const saveInterval = Duration(seconds: 5);
+    if (!flush &&
+        (position - (previous ?? Duration.zero)).abs() < saveInterval) {
+      return;
+    }
+    _lastSavedPosition = position;
+    try {
+      await WatchHistoryService.instance.savePlaybackProgress(
+        widget.data,
+        season: _playbackSeason,
+        episode: _playbackEpisode,
+        position: position,
+        duration: value.duration,
+        syncNow: flush,
+      );
+    } catch (e) {
+      if (_lastSavedPosition == position) _lastSavedPosition = previous;
+      debugPrint('Could not save playback progress: $e');
+    }
+  }
+
+  Future<void> _recordWatchHistory() async {
+    if (_historyRecorded || SettingsService.instance.isIncognito) return;
+    _historyRecorded = true;
+    try {
+      await WatchHistoryService.instance.addToHistory(widget.data);
+    } catch (e) {
+      _historyRecorded = false;
+      debugPrint('Could not save watch history: $e');
+    }
+  }
+
+  void _onControllerUpdate() {
+    final value = _controller?.value;
+    if (!mounted || value == null) return;
+    if (value.hasError && !_loggedControllerError) {
+      _loggedControllerError = true;
+      _logPlayback(
+          'Playback error ${_playbackErrorDetails(value.errorDescription ?? '')}');
+    }
+    if (!value.isInitialized || !_canSaveProgress || _isDraggingSlider) return;
+
+    final duration = value.duration;
+    final position = value.position;
+    final completed = value.isCompleted;
+    final nearEnd =
+        NextEpisodeButton.shouldOffer(position, duration, completed: completed);
+    final buffered = value.buffered.isNotEmpty && duration > Duration.zero
+        ? (value.buffered.last.end.inMilliseconds / duration.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : 0.0;
+    final subtitle = _subtitlesEnabled
+        ? _subtitleEntries
+            ?.where((entry) => position >= entry.start && position < entry.end)
+            .firstOrNull
+            ?.text
+        : null;
+
+    unawaited(_savePlaybackProgress(
+        flush: (_isPlaying && !value.isPlaying) || completed));
+    if (position.inSeconds >= 30) unawaited(_recordWatchHistory());
+
+    final moved = (position - (_position ?? Duration.zero)).abs() >=
+        const Duration(milliseconds: 250);
+    if (moved ||
+        duration != _duration ||
+        value.isPlaying != _isPlaying ||
+        value.isBuffering != _isBuffering ||
+        (buffered - _bufferingProgress).abs() >= 0.01 ||
+        subtitle != _currentSubtitleText ||
+        nearEnd != _nearEpisodeEnd ||
+        completed != _completed) {
       setState(() {
         _duration = duration;
         _position = position;
-        _isPlaying = _controller!.value.isPlaying;
-        // _isBuffering = _controller!.value.isBuffering && !_isPlaying;
-
-        // Calculate progress only if duration is valid
-        if (duration.inMilliseconds > 0) {
-          _progress = position.inMilliseconds / duration.inMilliseconds;
-        } else {
-          _progress = 0.0;
-        }
+        _isPlaying = value.isPlaying;
+        _isBuffering = value.isBuffering;
+        _progress = duration > Duration.zero
+            ? (position.inMilliseconds / duration.inMilliseconds)
+                .clamp(0.0, 1.0)
+            : 0.0;
+        _bufferingProgress = buffered;
+        _currentSubtitleText = subtitle;
+        _nearEpisodeEnd = nearEnd;
+        _completed = completed;
+        if (!nearEnd) _autoAdvanceDismissed = false;
+        if (completed && !_isLocked) _isCountrollesVisible = true;
       });
-    }
-
-    // Update buffer progress
-    if (_controller!.value.buffered.isNotEmpty) {
-      final bufferedEnd = _controller!.value.buffered.last.end;
-      if (mounted && duration.inMilliseconds > 0) {
-        setState(() {
-          _bufferingProgress =
-              bufferedEnd.inMilliseconds / duration.inMilliseconds;
-        });
-      }
     }
   }
 
@@ -268,15 +379,39 @@ class _ContentPlayerState extends State<ContentPlayer>
   }
 
   Future<void> _initSettings() async {
-    _settingsBox = await Hive.openBox('settings');
+    _settingsBox = await HiveHelper.openBox('settings');
     _defaultQuality = _settingsBox.get('defaultQuality', defaultValue: 'Auto');
     _preferredLanguage =
         _settingsBox.get('preferredLanguage', defaultValue: 'original');
-    _preferredServer = _settingsBox.get('preferredServer', defaultValue: '');
     _useCustomProxy = _settingsBox.get('useCustomProxy', defaultValue: false);
-    _autoPlayNext = _settingsBox.get('autoPlayNext', defaultValue: true);
+    _autoPlayNext = SettingsService.instance.isAutoPlayNext;
     _useHardwareDecoding =
         _settingsBox.get('useHardwareDecoding', defaultValue: true);
+    // Start at the user's default speed (applied once the controller is ready).
+    _playbackSpeed = SettingsService.instance.defaultPlaybackSpeed;
+  }
+
+  /// Seconds skipped by double-tap, arrow keys and the skip buttons.
+  int get _seekSeconds => SettingsService.instance.seekDuration;
+
+  IconData _seekIcon({required bool forward}) {
+    switch (_seekSeconds) {
+      case 5:
+        return forward ? Icons.forward_5_rounded : Icons.replay_5_rounded;
+      case 10:
+        return forward ? Icons.forward_10_rounded : Icons.replay_10_rounded;
+      case 30:
+        return forward ? Icons.forward_30_rounded : Icons.replay_30_rounded;
+      default:
+        return forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded;
+    }
+  }
+
+  /// Keeps the screen awake only when enabled in Settings.
+  void _enableWakelock() {
+    if (SettingsService.instance.keepScreenOn) {
+      WakelockPlus.enable();
+    }
   }
 
   void _tryUsePreferredLanguage() {
@@ -299,6 +434,9 @@ class _ContentPlayerState extends State<ContentPlayer>
   }
 
   void _tryUsePreferredSubtitle() {
+    // Subtitles are off by default when disabled in Settings (the user can
+    // still pick a track from the player menu).
+    if (!SettingsService.instance.subtitlesEnabled) return;
     if (widget.subtitles != null && widget.subtitles!.isNotEmpty) {
       final preferredSubtitleLanguage =
           _settingsBox.get('preferredSubtitleLanguage', defaultValue: null);
@@ -320,41 +458,113 @@ class _ContentPlayerState extends State<ContentPlayer>
     }
   }
 
-  Future<void> _initializeVideoPlayer(String url) async {
+  Future<void> _initializeVideoPlayer(String url,
+      {Duration? startPosition}) async {
+    final request = ++_playbackRequest;
     // Store the current URL for possible reinitialization
     _currentPlaybackUrl = url;
+    _loggedControllerError = false;
+    _canSaveProgress = false;
+    final elapsed = Stopwatch()..start();
     try {
-      final Map<String, String> headers = {
-        "origin": widget.streams.first.baseUrl ?? "",
-        "referer": "${widget.streams.first.baseUrl}/" ?? "",
-      };
+      bool hasUrl(StreamClass stream) =>
+          stream.url == url ||
+          stream.sources.any((source) => source.url == url);
+      final stream = widget.streams.firstWhere(
+        (stream) => stream.language == _currentLanguage && hasUrl(stream),
+        orElse: () => widget.streams
+            .firstWhere(hasUrl, orElse: () => widget.streams.first),
+      );
+      final headers = stream.headersFor(url);
+      final uri = Uri.parse(url);
+      final format =
+          M3uPlaylist.hasExtension(uri) || stream.formatHint == VideoFormat.hls
+              ? VideoFormat.hls
+              : VideoFormat.other;
+      _logPlayback('Initializing host=${uri.host} format=${format.name} '
+          'originHeader=${headers.containsKey('origin')} '
+          'refererHeader=${headers.containsKey('referer')}');
       // Normal initialization without proxy
-      _controller = VideoPlayerController.networkUrl(
-        Uri.parse(url),
-        formatHint: widget.streams.first.formatHint != null
-            ? VideoFormat.hls
-            : VideoFormat.other,
+      final controller = VideoPlayerController.networkUrl(
+        uri,
+        formatHint: format,
         httpHeaders: headers,
         videoPlayerOptions: VideoPlayerOptions(
           mixWithOthers: false,
           allowBackgroundPlayback: true, // Allow background buffering
         ),
       );
+      final previous = _controller;
+      _systemMedia.detach();
+      setState(() {
+        _controller = controller;
+        _isInitialized = false;
+        _seekTarget = null;
+        _isDraggingSlider = false;
+        _nearEpisodeEnd = false;
+        _completed = false;
+        _bufferingProgress = 0;
+      });
+      if (previous != null) {
+        previous.removeListener(_onControllerUpdate);
+        unawaited(previous.dispose());
+      }
       // Set a longer timeout for initialization
-      await _controller?.initialize().timeout(
+      await controller.initialize().timeout(
         const Duration(seconds: 15),
         onTimeout: () {
           throw TimeoutException('Video initialization timed out');
         },
       );
 
-      if (mounted) {
+      if (!mounted || !identical(_controller, controller)) return;
+      startPosition ??= _hasStartedPlayback ? _position : widget.startPosition;
+      if (startPosition == null &&
+          !_hasStartedPlayback &&
+          (widget.resumeFromProgress ||
+              SettingsService.instance.resumePlayback)) {
+        startPosition = WatchHistoryService.instance.resumePosition(
+          widget.data,
+          season: _playbackSeason,
+          episode: _playbackEpisode,
+        );
+      }
+      if (startPosition != null && startPosition < controller.value.duration) {
+        try {
+          await controller.seekTo(startPosition);
+        } catch (e) {
+          debugPrint('Could not restore playback position: $e');
+        }
+      }
+
+      if (mounted && identical(_controller, controller)) {
+        _hasStartedPlayback = true;
+        _canSaveProgress = true;
+        _failedPlaybackUrls.clear();
+        _logPlayback('Initialized in ${elapsed.elapsedMilliseconds}ms');
+        widget.onPlaybackReady?.call(widget.currentServerIndex);
+        _systemMedia.attach(
+          controller,
+          title: widget.title,
+          poster: widget.data.poster,
+          subtitle: _playbackEpisode == null
+              ? null
+              : 'Season $_playbackSeason, episode $_playbackEpisode',
+          previous: _episodeAction(widget.previousEpisode),
+          next: _episodeAction(widget.nextEpisode),
+        );
         setState(() {
           _isInitialized = true;
           _duration = _controller!.value.duration;
           _position = _controller!.value.position;
           _controller!.addListener(_onControllerUpdate);
-          _controller!.play();
+          if (_holdPlayback) {
+            _holdPlayback = false;
+          } else if (_appIsActive || SystemMediaPlayback.supported) {
+            _controller!.play();
+          } else {
+            _resumeOnForeground = true;
+          }
 
           // Set volume to match current state
           _controller!.setVolume(_isMuted ? 0.0 : _volume);
@@ -366,13 +576,55 @@ class _ContentPlayerState extends State<ContentPlayer>
         });
       }
     } catch (e) {
-      debugPrint('Error initializing video player: $e');
-
-      if (mounted) {
+      if (mounted && request == _playbackRequest) {
+        final failed = _controller;
+        _controller = null;
+        _systemMedia.detach();
+        if (failed != null) {
+          failed.removeListener(_onControllerUpdate);
+          unawaited(failed.dispose());
+        }
+        final reason = switch (e) {
+          PlatformException() =>
+            '${e.code} ${_playbackErrorDetails(e.message ?? '')}',
+          TimeoutException() => 'timed out',
+          _ => '${e.runtimeType}',
+        };
+        _logPlayback(
+            'Initialization failed after ${elapsed.elapsedMilliseconds}ms '
+            'host=${Uri.tryParse(url)?.host ?? 'unknown'} reason=$reason');
+        _failedPlaybackUrls.add(url);
         // Handle playback error by trying alternative sources
         await _handlePlaybackError();
       }
     }
+  }
+
+  void _logPlayback(String message) {
+    final index = widget.currentServerIndex;
+    final server = index >= 0 && index < widget.servers.length
+        ? widget.servers[index].name
+        : 'unknown';
+    debugPrint('[Player] server=$server track=$_currentLanguage '
+        'quality=$_currentQuality $message');
+  }
+
+  String _playbackErrorDetails(String message) {
+    // Native errors can contain signed stream URLs. Report only known diagnostics.
+    final status = RegExp(
+            r'(?:response code|status(?: code)?|HTTP(?:/\d(?:\.\d)?)?)\s*[:=]?\s*([45]\d{2})\b',
+            caseSensitive: false)
+        .firstMatch(message)
+        ?.group(1);
+    final lower = message.toLowerCase();
+    return [
+      if (status != null) 'HTTP $status',
+      if (lower.contains('source error')) 'source error',
+      if (lower.contains('decoder')) 'decoder error',
+      if (lower.contains('unsupported')) 'unsupported media',
+      if (lower.contains('timed out')) 'timed out',
+      if (lower.contains('cleartext')) 'cleartext blocked',
+    ].join(', ');
   }
 
   /// Handles playback errors by trying alternative sources in this order:
@@ -386,9 +638,13 @@ class _ContentPlayerState extends State<ContentPlayer>
           .where((stream) => stream.language == _currentLanguage)
           .toList();
 
-      if (currentStream.isNotEmpty && currentStream[0].sources.isNotEmpty) {
+      final remainingSources = currentStream.isEmpty
+          ? <SourceClass>[]
+          : currentStream.first.sources
+              .where((source) => !_failedPlaybackUrls.contains(source.url));
+      if (remainingSources.isNotEmpty) {
         // Try first specific quality instead of Auto
-        final sourceToTry = currentStream[0].sources.first;
+        final sourceToTry = remainingSources.first;
         debugPrint(
             'Trying specific quality: ${sourceToTry.quality} instead of Auto');
 
@@ -411,69 +667,48 @@ class _ContentPlayerState extends State<ContentPlayer>
   /// Try next available language or server
   Future<void> _tryNextLanguageOrServer() async {
     // First try a different language if available
-    final availableLanguages = widget.streams
-        .map((stream) => stream.language)
-        .where((lang) => lang != _currentLanguage)
-        .toList();
+    final availableStreams = widget.streams.where((stream) =>
+        stream.language != _currentLanguage &&
+        !_failedPlaybackUrls.contains(stream.url));
 
-    if (availableLanguages.isNotEmpty) {
-      debugPrint('Trying next language: ${availableLanguages.first}');
-      // Find stream with this language
-      final nextLanguageStream = widget.streams
-          .firstWhere((stream) => stream.language == availableLanguages.first);
+    if (availableStreams.isNotEmpty) {
+      final nextLanguageStream = availableStreams.first;
+      _logPlayback('Trying next track ${nextLanguageStream.language}');
 
       setState(() {
         _isBuffering = true;
-        _currentLanguage = availableLanguages.first;
+        _currentLanguage = nextLanguageStream.language;
         _currentQuality = 'Auto'; // Reset quality for new language
       });
 
       return _initializeVideoPlayer(nextLanguageStream.url)
           .catchError((_) => _tryNextServer());
     } else {
+      _logPlayback('No untried playback tracks remain on this server');
       return _tryNextServer();
     }
   }
 
   /// Try next available server
   Future<void> _tryNextServer() async {
-    if (widget.servers.length > 1 && widget.onServerChanged != null) {
-      // Find next available server index
-      int nextServerIndex;
-      if (widget.currentServerIndex == 0) {
-        nextServerIndex =
-            (widget.currentServerIndex + 1) % widget.servers.length;
-      } else {
-        nextServerIndex = 0;
-      }
-      // Skip servers marked as unavailable
-      while (nextServerIndex != widget.currentServerIndex &&
-          widget.servers[nextServerIndex].status == ServerStatus.unavailable) {
-        nextServerIndex = (nextServerIndex + 1) % widget.servers.length;
-      }
-
-      if (nextServerIndex != widget.currentServerIndex) {
-        debugPrint(
-            'Trying next server: ${widget.servers[nextServerIndex].name}');
+    final resetServer = widget.onActiveServerReset;
+    if (resetServer != null) {
+      for (final (index, server) in widget.servers.indexed) {
+        if (index == widget.currentServerIndex ||
+            server.status == ServerStatus.unavailable) {
+          continue;
+        }
+        debugPrint('Trying next server: ${server.name}');
 
         // Show a notification to the user
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'Playback error. Trying server: ${widget.servers[nextServerIndex].name}'),
+            content: Text('Playback error. Trying server: ${server.name}'),
             duration: Duration(seconds: 2),
           ),
         );
 
-        // Use the onServerChanged callback to switch to next server
-        widget.onActiveServerReset!(nextServerIndex).then((isSuccess) {
-          if (isSuccess) {
-            setState(() {
-              _controller?.dispose();
-              initPlayer();
-            });
-          }
-        });
+        await resetServer(index);
         return;
       }
     }
@@ -548,18 +783,12 @@ class _ContentPlayerState extends State<ContentPlayer>
       }
     });
 
-    WakelockPlus.enable();
-    _initStorage();
-    _initSettings().then((_) => initPlayer());
+    _enableWakelock();
+    _initSettings().then((_) {
+      if (mounted) initPlayer();
+    });
 
     _startHideTimer();
-
-    // Add periodic position update
-    Timer.periodic(const Duration(milliseconds: 200), (timer) {
-      if (mounted && _controller != null && _controller!.value.isInitialized) {
-        _onControllerUpdate();
-      }
-    });
 
     _seekAnimationController = AnimationController(
       vsync: this,
@@ -581,29 +810,6 @@ class _ContentPlayerState extends State<ContentPlayer>
       parent: _seekAnimationController,
       curve: Curves.easeOut,
     ));
-
-    // Initialize seek button animations
-    _forwardAnimationController = AnimationController(
-      duration: const Duration(milliseconds: 400),
-      vsync: this,
-    );
-    _rewindAnimationController = AnimationController(
-      duration: const Duration(milliseconds: 400),
-      vsync: this,
-    );
-
-    _forwardRotation = Tween(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _forwardAnimationController,
-        curve: Curves.easeInOut,
-      ),
-    );
-    _rewindRotation = Tween(begin: 0.0, end: -1.0).animate(
-      CurvedAnimation(
-        parent: _rewindAnimationController,
-        curve: Curves.easeInOut,
-      ),
-    );
 
     // Initialize seek indicator animations
     _seekForwardAnimationController = AnimationController(
@@ -628,19 +834,13 @@ class _ContentPlayerState extends State<ContentPlayer>
       ),
     );
 
-    _startControlsTimer();
-    _controller?.addListener(_onVideoProgress);
-
     // Initialize subtitles if available
-    if (widget.subtitles != null && widget.subtitles!.isNotEmpty) {
+    if (SettingsService.instance.subtitlesEnabled &&
+        widget.subtitles != null &&
+        widget.subtitles!.isNotEmpty) {
       _currentSubtitle = widget.subtitles!.first;
       _loadSubtitles();
     }
-
-    // Add subtitle update timer
-    Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      _updateSubtitles();
-    });
 
     // Initialize window manager for desktop platforms
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -648,30 +848,13 @@ class _ContentPlayerState extends State<ContentPlayer>
     });
   }
 
-  Future<void> _initStorage() async {
-    try {
-      storage = await Hive.openBox(widget.data.title);
-      if (!storage!.isOpen) return;
-
-      // Initialize episode info if not set
-      if (!storage!.containsKey("season")) {
-        await storage?.put("season", "S${widget.currentEpisode ?? 1}");
-      }
-      if (!storage!.containsKey("episode")) {
-        await storage?.put("episode", "E${widget.currentEpisode ?? 1}");
-      }
-    } catch (e) {
-      debugPrint('Error initializing storage: $e');
-    }
-  }
-
   Future<void> _initWindowManager() async {
-    if (_isDesktopPlatform) {
+    if (mounted && _isDesktopPlatform) {
       // Initialize window manager
       await windowManager.ensureInitialized();
+      if (!mounted) return;
 
-      // Create concrete implementation of WindowListener with renamed callback fields
-      windowManager.addListener(_WindowListenerImpl(
+      final listener = _WindowListenerImpl(
         onEnterFullScreen: () {
           if (!_isFullScreen && mounted) {
             setState(() => _isFullScreen = true);
@@ -682,7 +865,9 @@ class _ContentPlayerState extends State<ContentPlayer>
             setState(() => _isFullScreen = false);
           }
         },
-      ));
+      );
+      _windowListener = listener;
+      windowManager.addListener(listener);
     }
   }
 
@@ -690,40 +875,32 @@ class _ContentPlayerState extends State<ContentPlayer>
   void dispose() {
     // Remove observer when disposing
     WidgetsBinding.instance.removeObserver(this);
+    final windowListener = _windowListener;
+    if (windowListener != null) windowManager.removeListener(windowListener);
 
     // Dispose of focus node
     _playerFocusNode.dispose();
 
     WakelockPlus.disable();
-    // Add to history when finished watching
+    unawaited(_savePlaybackProgress(flush: true));
+    // Also record short videos that finish before the 30-second history point.
     if (_progress >= 0.9) {
-      WatchHistoryService.instance.addToHistory(widget.data);
+      unawaited(_recordWatchHistory());
     }
     _seekAnimationController.dispose();
-    _doubleTapTimer?.cancel();
     _consecutiveTapTimer?.cancel();
+    _systemMedia.detach();
     _controller?.dispose();
     _hideTimer?.cancel();
-    _forwardAnimationController.dispose();
-    _rewindAnimationController.dispose();
+    _hudTimer?.cancel();
     _seekForwardAnimationController.dispose();
     _seekRewindAnimationController.dispose();
-    _controlsTimer?.cancel();
-    _autoPlayTimer?.cancel();
 
     // Exit fullscreen if active before disposing
-    if (_isFullScreen) {
-      if (_isDesktopPlatform) {
-        windowManager.setFullScreen(false).catchError((error) {
-          debugPrint('Error exiting fullscreen on dispose: $error');
-        });
-      } else {
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.manual,
-          overlays: SystemUiOverlay.values,
-        );
-        SystemChrome.setPreferredOrientations([]);
-      }
+    if (_isFullScreen && _isDesktopPlatform) {
+      windowManager.setFullScreen(false).catchError((error) {
+        debugPrint('Error exiting fullscreen on dispose: $error');
+      });
     }
 
     super.dispose();
@@ -732,6 +909,8 @@ class _ContentPlayerState extends State<ContentPlayer>
   // Add this method to handle app lifecycle changes
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_appIsActive != active) setState(() => _appIsActive = active);
     if (state == AppLifecycleState.resumed) {
       // App is back in foreground
       if (_controller != null &&
@@ -740,24 +919,27 @@ class _ContentPlayerState extends State<ContentPlayer>
         // Only reinitialize if the controller is no longer initialized
         // to avoid unnecessary video reloading
         _reinitializeVideoPlayer();
-      } else if (_controller != null && _isPlaying) {
-        // If controller is still valid but might be paused by the system
+      } else if (_controller?.value.isInitialized == true &&
+          _resumeOnForeground) {
+        _resumeOnForeground = false;
         _controller!.play();
       }
 
       // Re-enable wakelock that might have been disabled in inactive state
-      WakelockPlus.enable();
+      _enableWakelock();
 
       // Re-request focus for keyboard events
       _playerFocusNode.requestFocus();
-    } else if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
-      // App is going to background - pause video and disable wakelock
+    } else {
+      unawaited(_savePlaybackProgress(flush: true));
+      // Android keeps playing for its media controls. Other platforms pause.
+      WakelockPlus.disable();
+      if (SystemMediaPlayback.supported) return;
       if (_controller != null && _controller!.value.isInitialized) {
         if (_controller!.value.isPlaying) {
+          _resumeOnForeground = true;
           _controller!.pause();
         }
-        WakelockPlus.disable();
       }
     }
   }
@@ -771,15 +953,8 @@ class _ContentPlayerState extends State<ContentPlayer>
     });
 
     try {
-      final currentPosition = _position ?? Duration.zero;
-      await _initializeVideoPlayer(_currentPlaybackUrl!);
-
-      if (_controller != null && _controller!.value.isInitialized) {
-        await _controller!.seekTo(currentPosition);
-        if (_isPlaying) {
-          await _controller!.play();
-        }
-      }
+      await _initializeVideoPlayer(_currentPlaybackUrl!,
+          startPosition: _position);
     } finally {
       if (mounted) {
         setState(() {
@@ -792,7 +967,7 @@ class _ContentPlayerState extends State<ContentPlayer>
   void _startHideTimer() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (!_isSettingsVisible && !_isEpisodesVisible && mounted) {
+      if (mounted && _isPlaying && !_isSettingsVisible && !_isEpisodesVisible) {
         setState(() {
           _isCountrollesVisible = false;
         });
@@ -881,11 +1056,8 @@ class _ContentPlayerState extends State<ContentPlayer>
       _volume = (_volume + amount).clamp(0.0, 1.0);
       _controller!.setVolume(_volume);
       _isMuted = _volume == 0;
-
-      // Show volume indicator temporarily
-      _isCountrollesVisible = true;
-      _cancelAndRestartHideTimer();
     });
+    _showVolumeHud();
   }
 
   void _toggleMute() {
@@ -902,81 +1074,128 @@ class _ContentPlayerState extends State<ContentPlayer>
         _controller!.setVolume(0);
         _isMuted = true;
       }
+    });
+    _showVolumeHud();
+  }
 
-      // Show controls when mute state changes
-      _isCountrollesVisible = true;
-      _cancelAndRestartHideTimer();
+  void _showHud(IconData icon, String text, {double? level}) {
+    _hudTimer?.cancel();
+    setState(() => _hud = (icon: icon, text: text, level: level));
+    _hudTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _hud = null);
     });
   }
 
-  // Improved key event handling with specific handling for ESC key
-  bool _handleKeyEvent(KeyEvent event) {
-    // Always handle ESC key for fullscreen exit regardless of lock state
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape &&
-        _isFullScreen) {
-      _toggleFullScreen();
+  void _showVolumeHud() {
+    final level = _isMuted ? 0.0 : _volume;
+    _showHud(
+      _isMuted ? AppIcons.mute : AppIcons.volume,
+      _isMuted ? 'Muted' : '${(level * 100).round()}%',
+      level: level,
+    );
+  }
+
+  void _seekWithKeyboard(int seconds) {
+    if (!_isInitialized) return;
+    _seekRelative(seconds);
+    _cancelAndRestartHideTimer();
+    _showHud(seconds < 0 ? AppIcons.seekBack : AppIcons.seekForward,
+        '${seconds.abs()} seconds');
+  }
+
+  void _toggleSubtitles() {
+    final available = widget.subtitles ?? const <SubtitleClass>[];
+    if (available.isEmpty) {
+      _showHud(AppIcons.captions, 'No subtitles');
+      return;
+    }
+    final on = _currentSubtitle == null;
+    if (on) {
+      _selectSubtitle(_lastSubtitle ?? available.first);
+    } else {
+      _lastSubtitle = _currentSubtitle;
+      _selectSubtitle(null);
+    }
+    _showHud(AppIcons.captions, on ? 'Subtitles on' : 'Subtitles off');
+  }
+
+  bool _handleShortcut(PlayerShortcut shortcut, int digit) {
+    if (_isEpisodesVisible) {
+      // Other keys navigate the episode list.
+      if (shortcut != PlayerShortcut.back && shortcut != PlayerShortcut.queue) {
+        return false;
+      }
+      _closeEpisodes();
+      return true;
+    }
+    if (_isLocked) {
+      // Leaving fullscreen must always be possible.
+      if (shortcut == PlayerShortcut.back && _isFullScreen) {
+        _toggleFullScreen();
+      } else if (shortcut == PlayerShortcut.lock) {
+        _handleLockToggle();
+      }
       return true;
     }
 
-    if (_isLocked) {
-      // Only handle lock toggle key when locked
-      if (event is KeyDownEvent &&
-          event.logicalKey == LogicalKeyboardKey.keyL) {
+    // With the settings menu open, keys go to its focused item.
+    final inMenu = _isSettingsVisible && !_playerFocusNode.hasPrimaryFocus;
+    switch (shortcut) {
+      case PlayerShortcut.playPause:
+        if (inMenu) return false;
+        _togglePlayPause();
+      case PlayerShortcut.seekBack || PlayerShortcut.seekForward:
+        if (_isSettingsVisible) return false;
+        _seekWithKeyboard(shortcut == PlayerShortcut.seekForward
+            ? _seekSeconds
+            : -_seekSeconds);
+      case PlayerShortcut.volumeUp || PlayerShortcut.volumeDown:
+        if (_isSettingsVisible) return false;
+        _changeVolume(shortcut == PlayerShortcut.volumeUp ? 0.1 : -0.1);
+      case PlayerShortcut.seekPercent:
+        final duration = _controller?.value.duration;
+        if (!_isInitialized || duration == null) break;
+        unawaited(_seekTo(duration * (digit / 10)));
+        _cancelAndRestartHideTimer();
+        _showHud(AppIcons.seekForward, '${digit * 10}%');
+      case PlayerShortcut.mute:
+        _toggleMute();
+      case PlayerShortcut.fullscreen:
+        _toggleFullScreen();
+      case PlayerShortcut.subtitles:
+        _toggleSubtitles();
+      case PlayerShortcut.slower || PlayerShortcut.faster:
+        final speed = stepSpeed(
+          [for (final option in _speedOptions) option['value'] as double],
+          _playbackSpeed,
+          faster: shortcut == PlayerShortcut.faster,
+        );
+        _selectSpeed(speed);
+        _showHud(AppIcons.speed, '$speed×');
+      case PlayerShortcut.previous:
+        if (widget.previousEpisode case final episode?) {
+          _handleEpisodeSelected(episode);
+        }
+      case PlayerShortcut.next:
+        if (widget.nextEpisode case final episode?) {
+          _handleEpisodeSelected(episode);
+        }
+      case PlayerShortcut.queue:
+        if (widget.contentType == 'tv') _toggleEpisodesMenu();
+      case PlayerShortcut.lock:
         _handleLockToggle();
-        return true;
-      }
-      return false;
-    }
-
-    if (event is KeyDownEvent) {
-      switch (event.logicalKey) {
-        case LogicalKeyboardKey.space:
-          _togglePlayPause();
-          return true;
-
-        case LogicalKeyboardKey.arrowLeft:
-          _seekRelative(-10);
-          return true;
-
-        case LogicalKeyboardKey.arrowRight:
-          _seekRelative(10);
-          return true;
-
-        case LogicalKeyboardKey.arrowUp:
-          _changeVolume(0.1);
-          return true;
-
-        case LogicalKeyboardKey.arrowDown:
-          _changeVolume(-0.1);
-          return true;
-
-        case LogicalKeyboardKey.keyF:
+      case PlayerShortcut.back:
+        if (_isSettingsVisible) {
+          _handleSettingsBack();
+        } else if (_isFullScreen) {
           _toggleFullScreen();
-          return true;
-
-        case LogicalKeyboardKey.keyM:
-          _toggleMute();
-          return true;
-
-        case LogicalKeyboardKey.keyL:
-          _handleLockToggle();
-          return true;
-
-        case LogicalKeyboardKey.escape:
-          if (_isSettingsVisible) {
-            _handleSettingsBack();
-            return true;
-          } else if (_isEpisodesVisible) {
-            setState(() {
-              _isEpisodesVisible = false;
-            });
-            return true;
-          }
-      }
+        } else {
+          return false;
+        }
+      case PlayerShortcut.help:
+        unawaited(showPlayerShortcuts(context));
     }
-
-    return false;
+    return true;
   }
 
   void _toggleSettingsMenu() {
@@ -987,15 +1206,42 @@ class _ContentPlayerState extends State<ContentPlayer>
     });
   }
 
+  void _useWebPlayer() {
+    // The browser opens next to the app on some platforms, so stop here.
+    unawaited(_controller?.pause());
+    _holdPlayback = !_isInitialized;
+    WakelockPlus.disable();
+    setState(() => _isSettingsVisible = false);
+    widget.onUseWebPlayer!(
+        _hasStartedPlayback ? _position : widget.startPosition);
+  }
+
   void _toggleEpisodesMenu() {
+    if (_isEpisodesVisible) {
+      _closeEpisodes();
+      return;
+    }
+    _hideTimer?.cancel();
     setState(() {
-      _isEpisodesVisible = !_isEpisodesVisible;
-      _cancelAndRestartHideTimer();
+      _isEpisodesVisible = true;
+      _isSettingsVisible = false;
     });
+  }
+
+  void _closeEpisodes() {
+    setState(() => _isEpisodesVisible = false);
+    _playerFocusNode.requestFocus();
+    _startHideTimer();
+  }
+
+  void _setEpisodeAutoplay(bool enabled) {
+    setState(() => _autoPlayNext = enabled);
+    unawaited(SettingsService.instance.setAutoPlayNext(enabled));
   }
 
   void _showSettingsOptions(String page) {
     setState(() {
+      _isSettingsVisible = true;
       _settingsPage = page;
       _cancelAndRestartHideTimer();
     });
@@ -1016,27 +1262,14 @@ class _ContentPlayerState extends State<ContentPlayer>
     if (_currentQuality != quality) {
       // Store current position before disposing
       final currentPosition = _controller?.value.position ?? Duration.zero;
-      final wasPlaying = _controller?.value.isPlaying ?? false;
+      unawaited(_savePlaybackProgress(flush: true));
 
       setState(() {
-        _controller?.dispose();
         _currentQuality = quality;
         _saveSetting('defaultQuality', '${quality}p');
-        _currentPlaybackUrl = url; // Update current URL
-
-        // Initialize with new quality url using proxy if configured
-        _initializeVideoPlayer(url).then((_) {
-          if (_controller != null && _controller!.value.isInitialized) {
-            _controller!.seekTo(currentPosition).then((_) {
-              if (wasPlaying) {
-                _controller!.play();
-              }
-            });
-          }
-        });
-
         _isSettingsVisible = false;
       });
+      unawaited(_initializeVideoPlayer(url, startPosition: currentPosition));
     }
   }
 
@@ -1044,29 +1277,16 @@ class _ContentPlayerState extends State<ContentPlayer>
     if (_currentLanguage != data.language) {
       // Store current position
       final currentPosition = _controller?.value.position ?? Duration.zero;
-      final wasPlaying = _controller?.value.isPlaying ?? false;
+      unawaited(_savePlaybackProgress(flush: true));
       final newUrl =
           _currentQuality == 'Auto' ? data.url : getSourceOfQuality(data);
 
       setState(() {
-        _controller?.dispose();
         _currentLanguage = data.language;
         _saveSetting('preferredLanguage', data.language);
-        _currentPlaybackUrl = newUrl; // Update current URL
-
-        // Initialize with new language url using proxy if configured
-        _initializeVideoPlayer(newUrl).then((_) {
-          if (_controller != null && _controller!.value.isInitialized) {
-            _controller!.seekTo(currentPosition).then((_) {
-              if (wasPlaying) {
-                _controller!.play();
-              }
-            });
-          }
-        });
-
         _isSettingsVisible = false;
       });
+      unawaited(_initializeVideoPlayer(newUrl, startPosition: currentPosition));
     }
   }
 
@@ -1094,31 +1314,31 @@ class _ContentPlayerState extends State<ContentPlayer>
   }
 
   Future<void> _loadSubtitles() async {
-    if (_currentSubtitle != null) {
-      _subtitleEntries =
-          await SubtitleService.instance.loadSubtitles(_currentSubtitle!.url);
-    }
+    final subtitle = _currentSubtitle;
+    if (subtitle == null) return;
+    final entries = await SubtitleService.instance.loadSubtitles(subtitle.url);
+    if (!mounted || !identical(subtitle, _currentSubtitle)) return;
+    _subtitleEntries = entries;
+    _onControllerUpdate();
   }
 
-  void _updateSubtitles() {
-    if (!mounted ||
-        _controller == null ||
-        !_controller!.value.isInitialized ||
-        _subtitleEntries == null) return;
-
-    final position = _controller!.value.position;
-    final entry = _subtitleEntries!.firstWhere(
-      (entry) => position >= entry.start && position <= entry.end,
-      orElse: () =>
-          SubtitleEntry(start: Duration.zero, end: Duration.zero, text: ''),
+  @override
+  void didUpdateWidget(ContentPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _systemMedia.updateNavigation(
+      previous: _episodeAction(widget.previousEpisode),
+      next: _episodeAction(widget.nextEpisode),
     );
-
-    if (mounted && _subtitlesEnabled) {
-      setState(() {
-        _currentSubtitleText = entry.text;
-      });
+    if (_isInitialized &&
+        _currentSubtitle == null &&
+        (oldWidget.subtitles?.isEmpty ?? true) &&
+        widget.subtitles?.isNotEmpty == true) {
+      _tryUsePreferredSubtitle();
     }
   }
+
+  VoidCallback? _episodeAction(Episode? episode) =>
+      episode == null ? null : () => _handleEpisodeSelected(episode);
 
   void _handleTap() {
     if (_isLocked) return;
@@ -1135,137 +1355,113 @@ class _ContentPlayerState extends State<ContentPlayer>
     });
   }
 
-  void _handleDoubleTapSeek(BuildContext context, TapDownDetails details) {
-    if (_controller == null || !_controller!.value.isInitialized) return;
-
-    final screenWidth = MediaQuery.of(context).size.width;
-    final tapPosition = details.globalPosition.dx;
+  void _handleDoubleTapSeek(bool forward) {
+    if (_isLocked || _controller?.value.isInitialized != true) return;
 
     setState(() {
-      _consecutiveTaps++; // Keep for timer and animation reset
-      _isShowingSeekIndicator = true;
-      _isCountrollesVisible = false;
-
-      // Always seek by 10 seconds
-      const int seekAmount = 10;
-
-      if (tapPosition < screenWidth * 0.5) {
-        // Left side - Rewind
-        _showRewindIndicator = true;
-        _seekRewindAnimationController
-          ..reset()
-          ..forward();
-        _seekRelative(-seekAmount);
-      } else {
-        // Right side - Forward
-        _showForwardIndicator = true;
-        _seekForwardAnimationController
-          ..reset()
-          ..forward();
-        _seekRelative(seekAmount);
+      // Changing direction starts a new count.
+      if (forward ? _showRewindIndicator : _showForwardIndicator) {
+        _consecutiveTaps = 0;
       }
+      _consecutiveTaps++;
+      _showForwardIndicator = forward;
+      _showRewindIndicator = !forward;
+      _isCountrollesVisible = false;
     });
+    (forward ? _seekForwardAnimationController : _seekRewindAnimationController)
+        .forward(from: 0);
+    _seekRelative(forward ? _seekSeconds : -_seekSeconds);
 
     _consecutiveTapTimer?.cancel();
-    _consecutiveTapTimer = Timer(const Duration(milliseconds: 500), () {
-      if (mounted) {
-        // Ensure widget is still mounted
-        setState(() {
-          _consecutiveTaps = 0;
-          _showRewindIndicator = false;
-          _showForwardIndicator = false;
-          _isShowingSeekIndicator = false;
-        });
-      }
+    _consecutiveTapTimer = Timer(PlayerTapArea.seekWindow, () {
+      if (!mounted) return;
+      setState(() {
+        _consecutiveTaps = 0;
+        _showRewindIndicator = false;
+        _showForwardIndicator = false;
+      });
     });
   }
 
-  void _seekRelative(int seconds) async {
-    if (!_controller!.value.isInitialized) return;
+  void _seekRelative(int seconds) {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final from = _seekTarget ?? controller.value.position;
+    final position = (from.inMilliseconds + seconds * 1000)
+        .clamp(0, controller.value.duration.inMilliseconds);
+    unawaited(_seekTo(Duration(milliseconds: position)));
+  }
 
-    final currentPosition = _controller!.value.position;
-    final duration = _controller!.value.duration;
-    final newPosition = currentPosition + Duration(seconds: seconds);
-
-    // Ensure we don't seek beyond bounds
-    if (newPosition < Duration.zero) {
-      await _controller!.seekTo(Duration.zero);
-    } else if (newPosition > duration) {
-      await _controller!.seekTo(duration);
-    } else {
-      await _controller!.seekTo(newPosition);
+  Future<void> _seekTo(Duration position) async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    _seekTarget = position;
+    try {
+      await controller.seekTo(position);
+    } catch (error) {
+      debugPrint('Seek failed: $error');
+    } finally {
+      if (identical(position, _seekTarget)) _seekTarget = null;
+      if (mounted && identical(controller, _controller)) {
+        setState(() => _isDraggingSlider = false);
+        _onControllerUpdate();
+      }
     }
-
-    // Update progress after seeking
-    setState(() {
-      _position = _controller!.value.position;
-      _progress = _position!.inMilliseconds / duration.inMilliseconds;
-    });
   }
 
   void _togglePlayPause() {
-    if (_controller == null) return;
+    if (_controller?.value.isInitialized != true) return;
 
+    // The controller's listener updates _isPlaying during play() and pause(),
+    // so flipping it afterwards would undo that.
+    final playing = _controller!.value.isPlaying;
     setState(() {
-      if (_isPlaying) {
+      if (playing) {
         _controller!.pause();
         WakelockPlus.disable();
       } else {
+        if (_completed) _autoAdvanceDismissed = true;
         _controller!.play();
-        WakelockPlus.enable();
+        _enableWakelock();
       }
-      _isPlaying = !_isPlaying;
+      _isPlaying = !playing;
       _isCountrollesVisible = true;
       _cancelAndRestartHideTimer();
     });
   }
 
-  void _handleProgressChanged(double value) {
-    if (!_controller!.value.isInitialized) return;
-
+  void _handleProgressChanged(double milliseconds) {
+    if (_controller?.value.isInitialized != true) return;
+    _hideTimer?.cancel();
     setState(() {
       _isDraggingSlider = true;
-      _dragProgress = value;
-      _progress = value; // Update visual progress
-      final duration = _controller!.value.duration;
-      _position =
-          Duration(milliseconds: (duration.inMilliseconds * value).round());
+      _position = Duration(milliseconds: milliseconds.round());
     });
   }
 
-  void _handleProgressChangeEnd(double value) {
-    if (!_controller!.value.isInitialized) return;
-
-    final duration = _controller!.value.duration;
-    final position =
-        Duration(milliseconds: (duration.inMilliseconds * value).round());
-
-    _controller!.seekTo(position).then((_) {
-      setState(() {
-        _isDraggingSlider = false;
-        _progress = value;
-        _position = position;
-      });
-    });
-
-    _cancelAndRestartHideTimer();
+  void _handleProgressChangeEnd(double milliseconds) {
+    unawaited(_seekTo(Duration(milliseconds: milliseconds.round())));
+    // The slider takes focus, and with it the arrow keys.
+    _playerFocusNode.requestFocus();
+    _startHideTimer();
   }
 
   Widget _buildSettingsMenu() {
+    final menuWidth =
+        (MediaQuery.sizeOf(context).width * 0.9).clamp(0.0, 330.0);
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 200),
-      right: _isSettingsVisible ? 0 : -300, // Changed from right to left
+      duration: Motion.of(context, Motion.medium),
+      right: _isSettingsVisible ? 0 : -menuWidth,
       top: 0,
       bottom: 0,
-      child: Container(
-        width: 300,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(16),
-            bottomLeft: Radius.circular(16),
-          ),
+      width: menuWidth,
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(16),
+          bottomLeft: Radius.circular(16),
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           children: [
             Container(
@@ -1282,27 +1478,31 @@ class _ContentPlayerState extends State<ContentPlayer>
                 children: [
                   IconButton(
                     icon: Icon(
-                      _settingsPage == 'main' ? Icons.close : Icons.arrow_back,
+                      _settingsPage == 'main' ? AppIcons.close : AppIcons.back,
                       color: Colors.white,
                     ),
                     onPressed: _handleSettingsBack,
                   ),
-                  Text(
-                    _settingsPage == 'main'
-                        ? 'Settings'
-                        : _settingsPage == 'quality'
-                            ? 'Quality'
-                            : _settingsPage == 'language'
-                                ? 'Language'
-                                : _settingsPage == 'subtitles'
-                                    ? 'Subtitles'
-                                    : _settingsPage == 'servers'
-                                        ? 'Servers'
-                                        : 'Speed',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      _settingsPage == 'main'
+                          ? 'Playback options'
+                          : _settingsPage == 'quality'
+                              ? 'Quality'
+                              : _settingsPage == 'language'
+                                  ? 'Language'
+                                  : _settingsPage == 'subtitles'
+                                      ? 'Subtitles'
+                                      : _settingsPage == 'servers'
+                                          ? 'Servers'
+                                          : 'Speed',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -1312,60 +1512,70 @@ class _ContentPlayerState extends State<ContentPlayer>
               child: SingleChildScrollView(
                 child: _settingsPage == 'main'
                     ? Column(
-                        children: settingElements
-                            .map(
-                              (element) => ListTile(
-                                onTap: () =>
-                                    _showSettingsOptions(element.toLowerCase()),
-                                title: Text(
-                                  element,
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                                trailing: SizedBox(
-                                  width:
-                                      120, // Constrain width of trailing widget
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          element == 'Quality'
-                                              ? _currentQuality
-                                              : element == 'Language'
-                                                  ? _currentLanguage
-                                                  : element == 'Subtitles'
-                                                      ? (_currentSubtitle
-                                                              ?.label ??
-                                                          'Off')
-                                                      : element == 'Servers'
-                                                          ? (widget.servers
-                                                                  .isNotEmpty
-                                                              ? widget
-                                                                  .servers[widget
-                                                                      .currentServerIndex]
-                                                                  .name
-                                                              : 'Default')
-                                                          : _playbackSpeed ==
-                                                                  1.0
-                                                              ? 'Normal'
-                                                              : '${_playbackSpeed}x',
-                                          style: TextStyle(
-                                            color:
-                                                Colors.white.withOpacity(0.7),
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
+                        children: [
+                          ...settingElements.map(
+                            (element) => ListTile(
+                              onTap: () =>
+                                  _showSettingsOptions(element.toLowerCase()),
+                              title: Text(
+                                element,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              trailing: SizedBox(
+                                width:
+                                    120, // Constrain width of trailing widget
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        element == 'Quality'
+                                            ? _currentQuality
+                                            : element == 'Language'
+                                                ? _currentLanguage
+                                                : element == 'Subtitles'
+                                                    ? (_currentSubtitle
+                                                            ?.label ??
+                                                        'Off')
+                                                    : element == 'Servers'
+                                                        ? (widget.servers
+                                                                .isNotEmpty
+                                                            ? widget
+                                                                .servers[widget
+                                                                    .currentServerIndex]
+                                                                .name
+                                                            : 'Default')
+                                                        : _playbackSpeed == 1.0
+                                                            ? 'Normal'
+                                                            : '${_playbackSpeed}x',
+                                        style: TextStyle(
+                                          color: Colors.white.withOpacity(0.7),
                                         ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(width: 4),
-                                      Icon(Icons.chevron_right,
-                                          color: Colors.white.withOpacity(0.7)),
-                                    ],
-                                  ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.chevron_right,
+                                        color: Colors.white.withOpacity(0.7)),
+                                  ],
                                 ),
                               ),
-                            )
-                            .toList(),
+                            ),
+                          ),
+                          if (widget.onUseWebPlayer != null)
+                            ListTile(
+                              onTap: _useWebPlayer,
+                              title: Text(
+                                EmbedPlayerPage.isSupported
+                                    ? 'Use web player'
+                                    : 'Use web player in browser',
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              trailing: const Icon(AppIcons.language,
+                                  size: 20, color: Colors.white),
+                            ),
+                        ],
                       )
                     : Column(
                         children: _settingsPage == 'servers' &&
@@ -1378,24 +1588,8 @@ class _ContentPlayerState extends State<ContentPlayer>
                                     onTap: entry.value.status !=
                                             ServerStatus.unavailable
                                         ? () {
-                                            if (widget.onServerChanged !=
-                                                null) {
-                                              widget.onServerChanged!(entry.key)
-                                                  .then((isSuccess) {
-                                                if (isSuccess) {
-                                                  _controller?.dispose();
-                                                  initPlayer();
-                                                }
-                                              });
-                                              // Save preferred server with content-specific key
-                                              final preferenceKey = widget
-                                                      .data.genres
-                                                      .contains("Animation")
-                                                  ? 'preferredAnimeServer'
-                                                  : 'preferredServer';
-                                              _saveSetting(preferenceKey,
-                                                  entry.value.name);
-                                            }
+                                            widget.onServerChanged
+                                                ?.call(entry.key);
                                             setState(() =>
                                                 _isSettingsVisible = false);
                                           }
@@ -1551,466 +1745,76 @@ class _ContentPlayerState extends State<ContentPlayer>
     );
   }
 
-  Widget _buildControlButton(IconData icon, VoidCallback onPressed,
-      [bool isForward = true]) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () {
-          onPressed();
-          if (isForward) {
-            _forwardAnimationController.forward(from: 0.0);
-          } else {
-            _rewindAnimationController.forward(from: 0.0);
-          }
-          _cancelAndRestartHideTimer();
-        },
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.6),
-            shape: BoxShape.circle,
-          ),
-          child: RotationTransition(
-            turns: isForward ? _forwardRotation : _rewindRotation,
-            child: Icon(
-              icon,
-              color: Colors.white,
-              size: 28,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildControlsRow() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _buildControlButton(
-            Icons.replay_10_rounded, () => _seekRelative(-10), false),
-        const SizedBox(width: 32),
-        _buildPlayPauseButton(),
-        const SizedBox(width: 32),
-        _buildControlButton(
-            Icons.forward_10_rounded, () => _seekRelative(10), true),
-      ],
-    );
-  }
-
   Widget _buildControlsOverlay() {
-    return AnimatedOpacity(
-      opacity: _isCountrollesVisible ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 300),
-      child: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Theme.of(context).colorScheme.background.withOpacity(0.8),
-              Colors.transparent,
-              Colors.transparent,
-              Theme.of(context).colorScheme.background.withOpacity(0.8),
-            ],
-            stops: const [0.0, 0.2, 0.8, 1.0],
-          ),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _buildTopBar(),
-            if (!_isInitialized)
-              _buildLoadingIndicator()
-            else
-              _buildControlsRow(),
-            _buildProgressBar(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLoadingIndicator() {
-    return Center(
-        child: Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.black45,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: const CircularProgressIndicator(
-        color: Colors.white,
-        strokeWidth: 3,
-      ),
-    ));
-  }
-
-  Widget _buildProgressBar() {
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Row(
-        children: [
-          Text(
-            _formatDuration(_position ?? Duration.zero),
-            style: const TextStyle(color: Colors.white),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                // Progress slider
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 4,
-                    thumbShape:
-                        const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    overlayShape:
-                        const RoundSliderOverlayShape(overlayRadius: 12),
-                    activeTrackColor: Theme.of(context).colorScheme.primary,
-                    inactiveTrackColor: Colors.white.withOpacity(0.2),
-                    thumbColor: Theme.of(context).colorScheme.primary,
-                    overlayColor:
-                        Theme.of(context).colorScheme.primary.withOpacity(0.2),
-                  ),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      // Buffer progress
-                      Padding(
-                        padding: const EdgeInsets.only(left: 12, right: 12),
-                        child: LinearProgressIndicator(
-                          value: _bufferingProgress,
-                          backgroundColor: Colors.transparent,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.white.withOpacity(0.3)),
-                          minHeight: 4,
-                        ),
-                      ),
-                      // Playback progress
-                      if (_isInitialized)
-                        Slider(
-                          value: _isDraggingSlider
-                              ? _dragProgress.clamp(0.0, 1.0)
-                              : _progress.clamp(0.0, 1.0),
-                          min: 0.0,
-                          max: 1.0,
-                          onChanged: _handleProgressChanged,
-                          onChangeEnd: _handleProgressChangeEnd,
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            _formatDuration(_duration ?? Duration.zero),
-            style: const TextStyle(color: Colors.white),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _formatDuration(Duration duration) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    final hours = duration.inHours;
-    final minutes = duration.inMinutes.remainder(60);
-    final seconds = duration.inSeconds.remainder(60);
-
-    if (hours > 0) {
-      return '$hours:${twoDigits(minutes)}:${twoDigits(seconds)}';
-    }
-    return '${twoDigits(minutes)}:${twoDigits(seconds)}';
-  }
-
-  Widget _buildTopBar() {
-    // Get current episode title if available
-    String currentTitle = widget.title;
-    if (widget.contentType == 'tv' &&
-        widget.episodes != null &&
-        widget.currentEpisode != null) {
-      final currentEpisodeData = widget.episodes!.firstWhere(
-        (ep) => ep.episode == widget.currentEpisode,
-        orElse: () => widget.episodes!.first,
-      );
-      currentTitle = '${widget.title} - ${currentEpisodeData.name}';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.black.withOpacity(0.8),
-            Colors.transparent,
-          ],
-        ),
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.arrow_back),
-            color: Colors.white,
-            iconSize: 24,
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  widget.title,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (widget.contentType == 'tv' && widget.currentEpisode != null)
-                  Text(
-                    'Episode ${widget.currentEpisode}${widget.episodes != null ? " - ${widget.episodes!.firstWhere((ep) => ep.episode == widget.currentEpisode, orElse: () => widget.episodes!.first).name}" : ""}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-          ),
-          if (widget.contentType == 'tv')
-            IconButton(
-              onPressed: _toggleEpisodesMenu,
-              icon: const Icon(Icons.playlist_play_rounded),
-              iconSize: 32,
-              color: Colors.white,
-            ),
-          IconButton(
-            onPressed: _toggleSettingsMenu,
-            icon: const Icon(Icons.settings),
-            iconSize: 28,
-            color: Colors.white,
-          ),
-          if (Theme.of(context).platform != TargetPlatform.android &&
-              Theme.of(context).platform != TargetPlatform.iOS)
-            IconButton(
-              onPressed: _toggleFullScreen,
-              icon: Icon(
-                  _isFullScreen ? Icons.fullscreen_exit : Icons.fullscreen),
-              iconSize: 28,
-              color: Colors.white,
-            ),
-        ],
-      ),
+    final episodeNumber = widget.currentEpisode;
+    final episode = widget.episodes
+        ?.where((item) => item.episode == episodeNumber)
+        .firstOrNull;
+    final episodeLabel = episodeNumber == null
+        ? null
+        : 'S${widget.currentSeason ?? 1} E$episodeNumber';
+    final nextEpisode = widget.nextEpisode;
+    final previousEpisode = widget.previousEpisode;
+    return PlayerControls(
+      title: widget.title,
+      subtitle:
+          episode == null ? episodeLabel : '$episodeLabel · ${episode.name}',
+      ready: _isInitialized,
+      buffering: !_isInitialized || _isBuffering,
+      playing: _isPlaying,
+      position: _position ?? Duration.zero,
+      duration: _duration ?? Duration.zero,
+      bufferedFraction: _bufferingProgress,
+      speed: _playbackSpeed,
+      seekSeconds: _seekSeconds,
+      navigationItemLabel: 'episode',
+      onClose: () => Navigator.of(context).pop(),
+      onPlayPause: _togglePlayPause,
+      onSeekBy: _seekRelative,
+      onDrag: _handleProgressChanged,
+      onDragEnd: _handleProgressChangeEnd,
+      onSpeed: _selectSpeed,
+      onSpeedMenuOpened: () => _hideTimer?.cancel(),
+      onSpeedMenuClosed: _startHideTimer,
+      onOptions: _toggleSettingsMenu,
+      onSubtitles: widget.subtitles?.isNotEmpty == true
+          ? () => _showSettingsOptions('subtitles')
+          : null,
+      subtitlesOn: _subtitlesEnabled && _currentSubtitle != null,
+      onLock: _handleLockToggle,
+      onQueue: widget.contentType == 'tv' ? _toggleEpisodesMenu : null,
+      onPrevious: previousEpisode == null
+          ? null
+          : () => _handleEpisodeSelected(previousEpisode),
+      onNext: nextEpisode == null
+          ? null
+          : () => _handleEpisodeSelected(nextEpisode),
+      onFullscreen: _isDesktopPlatform ? _toggleFullScreen : null,
+      fullscreen: _isFullScreen,
     );
   }
 
   Widget _buildTapOverlay() {
     return Positioned.fill(
-      child: Stack(
-        children: [
-          // Left tap area
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: MediaQuery.of(context).size.width * 0.5,
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onDoubleTapDown: (details) {
-                if (!_isSettingsVisible && !_isEpisodesVisible) {
-                  _handleDoubleTapSeek(context, details);
-                }
-              },
-              onDoubleTap: () {},
-              onTap: _handleTap,
-            ),
-          ),
-          // Right tap area
-          Positioned(
-            right: 0,
-            top: 0,
-            bottom: 0,
-            width: MediaQuery.of(context).size.width * 0.5,
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onDoubleTapDown: (details) {
-                if (!_isSettingsVisible && !_isEpisodesVisible) {
-                  _handleDoubleTapSeek(context, details);
-                }
-              },
-              onDoubleTap: () {},
-              onTap: _handleTap,
-            ),
-          ),
-        ],
+      child: PlayerTapArea(
+        seekEnabled: !_isLocked && !_isSettingsVisible && !_isEpisodesVisible,
+        onTap: _handleTap,
+        onSeek: _handleDoubleTapSeek,
       ),
     );
   }
 
-  Widget _buildPlayPauseButton() {
-    final bool showBuffering = _isBuffering && !_isPlaying;
-
-    if (showBuffering) {
-      return Container(
-        width: 56,
-        height: 56,
-        decoration: BoxDecoration(
-          color: Colors.black.withOpacity(0.6),
-          shape: BoxShape.circle,
-        ),
-        child: const CircularProgressIndicator(
-          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-          strokeWidth: 2,
-        ),
-      );
-    }
-
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        width: 56,
-        height: 56,
-        decoration: BoxDecoration(
-          color: Colors.black.withOpacity(0.6),
-          shape: BoxShape.circle,
-        ),
-        child: InkWell(
-          onTap: _togglePlayPause,
-          borderRadius: BorderRadius.circular(28),
-          child: Icon(
-            _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            color: Colors.white,
-            size: 32,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _handleEpisodeSelected(int episodeNumber) async {
-    if (episodeNumber == -1) {
-      setState(() => _isEpisodesVisible = false);
+  void _handleEpisodeSelected(Episode episode) {
+    final select = widget.onEpisodeSelected;
+    if (select == null ||
+        _switchingEpisode ||
+        (episode.season == widget.currentSeason &&
+            episode.episode == widget.currentEpisode)) {
       return;
     }
-
-    if (widget.onEpisodeSelected != null && widget.episodes != null) {
-      try {
-        if (storage?.isOpen ?? false) {
-          await storage?.put("episode", "E$episodeNumber");
-        }
-        widget.onEpisodeSelected!(episodeNumber);
-      } catch (e) {
-        debugPrint('Error updating episode: $e');
-      }
-    }
-  }
-
-  Future<void> _handleNextEpisode() async {
-    if (widget.onEpisodeSelected != null &&
-        widget.currentEpisode != null &&
-        widget.episodes != null &&
-        widget.currentEpisode! < widget.episodes!.length) {
-      final nextEpisode = widget.currentEpisode! + 1;
-      try {
-        if (storage?.isOpen ?? false) {
-          await storage?.put("episode", "E$nextEpisode");
-        }
-        widget.onEpisodeSelected!(nextEpisode);
-      } catch (e) {
-        debugPrint('Error updating to next episode: $e');
-      }
-    }
-  }
-
-  void _onVideoProgress() {
-    if (!mounted || _controller == null || !_controller!.value.isInitialized)
-      return;
-
-    // Check if video is near the end (95% or more)
-    final position = _controller!.value.position;
-    final duration = _controller!.value.duration;
-    final progress = position.inMilliseconds / duration.inMilliseconds;
-
-    if (progress >= 0.95 && !_isAutoPlayDialogShowing) {
-      // Check conditions for auto-play next
-      if (widget.contentType == 'tv' &&
-          widget.currentEpisode != null &&
-          widget.episodes != null &&
-          widget.currentEpisode! < widget.episodes!.length) {
-        if (_autoPlayNext) {
-          // If auto-play is enabled, show dialog with countdown
-          _showAutoPlayDialog();
-        }
-      }
-    }
-  }
-
-  bool _showControls = true;
-  Timer? _controlsTimer;
-  Timer? _autoPlayTimer;
-  bool _isAutoPlayDialogShowing = false;
-
-  void _startControlsTimer() {
-    _controlsTimer?.cancel();
-    _controlsTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) {
-        setState(() => _showControls = false);
-      }
-    });
-  }
-
-  void _showAutoPlayDialog() {
-    setState(() => _isAutoPlayDialogShowing = true);
-
-    _autoPlayTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted && widget.currentEpisode != null) {
-        _handleNextEpisode();
-      }
-    });
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Next Episode'),
-        content: const Text('Playing next episode in 5 seconds...'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              _autoPlayTimer?.cancel();
-              setState(() => _isAutoPlayDialogShowing = false);
-              Navigator.pop(context);
-            },
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              _autoPlayTimer?.cancel();
-              Navigator.pop(context);
-              _handleNextEpisode();
-            },
-            child: const Text('Play Now'),
-          ),
-        ],
-      ),
-    );
+    _switchingEpisode = true;
+    unawaited(_savePlaybackProgress(flush: true));
+    select(episode);
   }
 
   void _handleLockToggle() {
@@ -2070,167 +1874,191 @@ class _ContentPlayerState extends State<ContentPlayer>
   @override
   Widget build(BuildContext context) {
     if (_controller == null) {
-      return const Center(
-        child: CircularProgressIndicator(),
+      return PlayerWaitingView(
+        backdrop: widget.data.backdrop,
+        title: widget.title,
+        onBack: () => Navigator.of(context).pop(),
       );
     }
 
-    final hasNextEpisode = widget.episodes != null &&
-        widget.currentEpisode != null &&
-        widget.currentEpisode! < widget.episodes!.length;
+    final nextEpisode = widget.nextEpisode;
+    final showNextEpisode = nextEpisode != null &&
+        _nearEpisodeEnd &&
+        _appIsActive &&
+        !_isDraggingSlider &&
+        !_isLocked &&
+        !_isEpisodesVisible &&
+        !_isSettingsVisible;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: KeyboardListener(
-        focusNode: _playerFocusNode,
-        onKeyEvent: _handleKeyEvent,
+    return PopScope(
+      // Silent while the page fades out.
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) _controller?.pause();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: PlayerKeyboard(
+          focusNode: _playerFocusNode,
+          onShortcut: _handleShortcut,
+          child: Stack(
+            children: [
+              Center(
+                child: Container(
+                  width: MediaQuery.of(context).size.width,
+                  height: MediaQuery.of(context).size.height,
+                  color: Colors.black,
+                  // Pinch to zoom only; double taps belong to seeking.
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 2.5,
+                    panEnabled: !_isLocked,
+                    scaleEnabled: !_isLocked,
+                    child: SizedBox(
+                      width: MediaQuery.of(context).size.width,
+                      height: MediaQuery.of(context).size.height,
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: _controller!.value.isInitialized
+                              ? _controller!.value.aspectRatio
+                              : 16 / 9,
+                          child: VideoPlayer(_controller!),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+              // The title's artwork until the first frame is ready.
+              if (!_isInitialized)
+                Positioned.fill(
+                  child: PlayerBackdrop(imageUrl: widget.data.backdrop),
+                ),
+
+              // Controls Layer - make sure it's above the video
+              Positioned.fill(
+                child: Stack(
+                  children: [
+                    if (_showRewindIndicator || _showForwardIndicator)
+                      _buildSeekIndicators(),
+                    _buildTapOverlay(),
+                    if (_isCountrollesVisible &&
+                        !_isLocked &&
+                        !_isEpisodesVisible)
+                      _buildControlsOverlay(),
+                    if (showNextEpisode)
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: MediaQuery.paddingOf(context).bottom +
+                            (_isCountrollesVisible ? 104 : 12),
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 340),
+                            child: NextEpisodeButton(
+                              key: ValueKey(
+                                  (nextEpisode.season, nextEpisode.episode)),
+                              episode: nextEpisode,
+                              autoAdvance: _completed &&
+                                  _autoPlayNext &&
+                                  !_autoAdvanceDismissed,
+                              onPlay: () => _handleEpisodeSelected(nextEpisode),
+                              onCancel: () =>
+                                  setState(() => _autoAdvanceDismissed = true),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_isSettingsVisible) _buildSettingsMenu(),
+                    if (_isLocked) _buildLockButton(),
+                  ],
+                ),
+              ),
+
+              // Add subtitle overlay to the Stack
+              if (_subtitlesEnabled &&
+                  _currentSubtitleText != "" &&
+                  _currentSubtitleText != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: _isCountrollesVisible ? 106 : 24,
+                  child: IgnorePointer(
+                      child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: SettingsService.instance.subtitleBackground
+                            ? Colors.black.withValues(alpha: 0.7)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Directionality(
+                        textDirection: _isRTL(_currentSubtitleText!)
+                            ? TextDirection.rtl
+                            : TextDirection.ltr,
+                        child: Text(
+                          _currentSubtitleText!,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: SettingsService.instance.subtitleFontSize,
+                            fontFamily:
+                                'Arial', // Use a font that supports Arabic well
+                            shadows: const [
+                              Shadow(
+                                blurRadius: 4.0,
+                                color: Colors.black,
+                                offset: Offset(2.0, 2.0),
+                              ),
+                            ],
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                  )),
+                ),
+              if (_hud case final hud?)
+                Positioned.fill(
+                  child: PlayerHud(
+                      icon: hud.icon, text: hud.text, level: hud.level),
+                ),
+              if (_isEpisodesVisible) _buildEpisodePanel(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEpisodePanel() {
+    return Positioned.fill(
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _closeEpisodes();
+        },
         child: Stack(
           children: [
-            Center(
-              child: Container(
-                width: MediaQuery.of(context).size.width,
-                height: MediaQuery.of(context).size.height,
-                color: Colors.black,
-                child: Zoom(
-                  initTotalZoomOut: true,
-                  maxZoomWidth: MediaQuery.of(context).size.width,
-                  maxZoomHeight: MediaQuery.of(context).size.height,
-                  canvasColor: Colors.black,
-                  backgroundColor: Colors.black,
-                  colorScrollBars: Colors.transparent,
-                  opacityScrollBars: 0.0,
-                  scrollWeight: 0.0,
-                  centerOnScale: true,
-                  enableScroll: !_isLocked,
-                  doubleTapZoom: !_isLocked,
-                  zoomSensibility: _isLocked ? 0 : 1.0,
-                  child: SizedBox(
-                    width: MediaQuery.of(context).size.width,
-                    height: MediaQuery.of(context).size.height,
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: _controller!.value.isInitialized
-                            ? _controller!.value.aspectRatio
-                            : 16 / 9,
-                        child: VideoPlayer(_controller!),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            ModalBarrier(
+              color: Colors.black26,
+              onDismiss: _closeEpisodes,
+              semanticsLabel: 'Close episode panel',
             ),
-
-            // Controls Layer - make sure it's above the video
-            Positioned.fill(
-              child: Stack(
-                children: [
-                  if (_showRewindIndicator || _showForwardIndicator)
-                    _buildSeekIndicators(),
-                  _buildTapOverlay(),
-
-                  // Controls overlay
-                  Stack(
-                    children: [
-                      // Controls overlay with animation
-                      AnimatedOpacity(
-                        opacity: _isCountrollesVisible ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 300),
-                        child: Stack(
-                          children: [
-                            if (_isCountrollesVisible)
-                              Container(
-                                color: Colors.black.withOpacity(0.3),
-                              ),
-                            if (_isCountrollesVisible)
-                              GestureDetector(
-                                onTap: _handleTap,
-                                onDoubleTapDown: (details) =>
-                                    _handleDoubleTapSeek(context, details),
-                                child: _buildControlsOverlay(),
-                              ),
-                          ],
-                        ),
-                      ),
-
-                      // Settings and episodes menus
-                      _buildSettingsMenu(),
-                      if (widget.contentType == 'tv')
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 200),
-                          right: _isEpisodesVisible ? 0 : -400,
-                          top: 0,
-                          bottom: 0,
-                          child: EpisodeListForPlayer(
-                            episodes: widget.episodes ?? [],
-                            currentEpisode: widget.currentEpisode,
-                            onEpisodeSelected: _handleEpisodeSelected,
-                            hasNextEpisode: hasNextEpisode,
-                          ),
-                        ),
-
-                      // Next episode button
-                      if (widget.contentType == 'tv' &&
-                          _isInitialized &&
-                          hasNextEpisode &&
-                          !_autoPlayNext)
-                        Positioned(
-                          right: 24,
-                          bottom: 100,
-                          child: NextEpisodeButton(
-                            progress: _progress,
-                            onTap: _handleNextEpisode,
-                          ),
-                        ),
-
-                      // Lock button
-                      _buildLockButton(),
-                    ],
-                  ),
-                ],
-              ),
+            EpisodeListForPlayer(
+              season: widget.currentSeason ?? 1,
+              episodes: widget.episodes ?? const [],
+              currentEpisode: widget.currentEpisode,
+              autoplay: _autoPlayNext,
+              onAutoplayChanged: _setEpisodeAutoplay,
+              onClose: _closeEpisodes,
+              onEpisodeSelected: (episode) {
+                _closeEpisodes();
+                _handleEpisodeSelected(episode);
+              },
             ),
-
-            // Add subtitle overlay to the Stack
-            if (_subtitlesEnabled &&
-                _currentSubtitleText != "" &&
-                _currentSubtitleText != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 50,
-                child: Center(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.7),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Directionality(
-                      textDirection: _isRTL(_currentSubtitleText!)
-                          ? TextDirection.rtl
-                          : TextDirection.ltr,
-                      child: Text(
-                        _currentSubtitleText!,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontFamily:
-                              'Arial', // Use a font that supports Arabic well
-                          shadows: [
-                            Shadow(
-                              blurRadius: 4.0,
-                              color: Colors.black,
-                              offset: Offset(2.0, 2.0),
-                            ),
-                          ],
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
           ],
         ),
       ),
@@ -2244,7 +2072,8 @@ class _ContentPlayerState extends State<ContentPlayer>
           child: AnimatedOpacity(
             opacity: _showRewindIndicator ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 200),
-            child: _buildSeekIndicator(Icons.replay_10, "-10s", false),
+            child: _buildSeekIndicator(
+                _seekIcon(forward: false), "-${_seekSeconds}s", false),
           ),
         ),
         SizedBox(width: MediaQuery.of(context).size.width * 0.2),
@@ -2252,7 +2081,8 @@ class _ContentPlayerState extends State<ContentPlayer>
           child: AnimatedOpacity(
             opacity: _showForwardIndicator ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 200),
-            child: _buildSeekIndicator(Icons.forward_10, "+10s", true),
+            child: _buildSeekIndicator(
+                _seekIcon(forward: true), "+${_seekSeconds}s", true),
           ),
         ),
       ],
@@ -2276,8 +2106,8 @@ class _ContentPlayerState extends State<ContentPlayer>
             ),
             const SizedBox(height: 10),
             Text(
-              // Display shows the cumulative taps * 10s for this sequence
-              '${(_consecutiveTaps * 10).toString()}s',
+              // Display shows the cumulative taps * seek duration
+              '${isForward ? '+' : '-'}${_consecutiveTaps * _seekSeconds}s',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 20,
@@ -2285,46 +2115,6 @@ class _ContentPlayerState extends State<ContentPlayer>
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _NavigationButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-
-  const _NavigationButton({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: Colors.white, size: 32),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

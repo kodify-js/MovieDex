@@ -1,8 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:moviedex/widgets/motion.dart';
 
+/// Overview text collapsed to [collapsedLines] lines with an animated
+/// "Show more / Show less" toggle (only when the text actually overflows).
 class DescriptionText extends StatefulWidget {
   final String text;
-  const DescriptionText({super.key, required this.text});
+  final int collapsedLines;
+  const DescriptionText({
+    super.key,
+    required this.text,
+    this.collapsedLines = 3,
+  });
 
   @override
   State<DescriptionText> createState() => _DescriptionTextState();
@@ -13,49 +21,55 @@ class _DescriptionTextState extends State<DescriptionText> {
 
   @override
   Widget build(BuildContext context) {
+    final style = TextStyle(fontSize: 16, color: const Color(0xFFE2DBDF), height: 1.45);
+    if (widget.text.trim().isEmpty) return const SizedBox.shrink();
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        final span = TextSpan(
-          text: widget.text,
-          style: TextStyle(fontSize: 16, color: Colors.grey[200]),
-        );
-
         final tp = TextPainter(
-          text: span,
-          maxLines: 3,
-          textDirection: TextDirection.ltr,
-        );
+          text: TextSpan(text: widget.text, style: style),
+          maxLines: widget.collapsedLines,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: constraints.maxWidth);
+        final overflows = tp.didExceedMaxLines;
+        tp.dispose();
 
-        tp.layout(maxWidth: constraints.maxWidth);
+        if (!overflows) return Text(widget.text, style: style);
 
-        if (tp.didExceedMaxLines) {
-          return RichText(
-            text: TextSpan(
-              children: [
-                TextSpan(
-                  text: isExpanded ? widget.text : "${widget.text.substring(0, widget.text.length ~/ 2)}... ",
-                  style: TextStyle(fontSize: 16, color: Colors.grey[200]),
-                ),
-                WidgetSpan(
-                  child: GestureDetector(
-                    onTap: () => setState(() => isExpanded = !isExpanded),
-                    child: Text(
-                      isExpanded ? "Show Less" : "Show More",
-                      style: const TextStyle(
-                        color: Colors.blue,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedSize(
+              duration: Motion.of(context, Motion.medium),
+              curve: Motion.emphasized,
+              alignment: Alignment.topCenter,
+              child: Text(
+                widget.text,
+                style: style,
+                maxLines: isExpanded ? null : widget.collapsedLines,
+                overflow:
+                    isExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
+              ),
             ),
-          );
-        }
-        return Text(
-          widget.text,
-          style: TextStyle(fontSize: 16, color: Colors.grey[200]),
+            TextButton(
+              onPressed: () => setState(() => isExpanded = !isExpanded),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 0),
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                isExpanded ? 'Show less' : 'Show more',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

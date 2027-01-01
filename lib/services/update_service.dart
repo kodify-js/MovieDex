@@ -39,7 +39,7 @@ class UpdateService {
       final response = await http.get(
         Uri.parse('https://api.github.com/repos/$_owner/$_repo/releases/latest'),
         headers: {'Accept': 'application/vnd.github.v3+json'},
-      );
+      ).timeout(const Duration(seconds: 6));
 
       if (response.statusCode == 200) {
         return json.decode(response.body);
@@ -74,6 +74,18 @@ class UpdateService {
     }
   }
 
+  /// Download address of the Android package in [release], if it has one.
+  static String? apkUrl(Map<String, dynamic> release) {
+    final assets = release['assets'];
+    if (assets is! List) return null;
+    for (final asset in assets) {
+      if (asset is! Map) continue;
+      final url = asset['browser_download_url'];
+      if (url is String && url.toLowerCase().endsWith('.apk')) return url;
+    }
+    return null;
+  }
+
   Future<void> launchUpdate() async {
     final latestRelease = await getLatestRelease();
     if (latestRelease == null) return;
@@ -94,6 +106,9 @@ class UpdateService {
 
       // Download the file
       final response = await http.get(Uri.parse(downloadUrl));
+      if (response.statusCode != 200) {
+        throw HttpException('Download failed (${response.statusCode})');
+      }
       await file.writeAsBytes(response.bodyBytes);
 
       // Open the APK file

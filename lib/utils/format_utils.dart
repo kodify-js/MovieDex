@@ -33,4 +33,8 @@ class FormatUtils {
     if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
+
+  /// "1080" -> "1080p"; other labels ("Auto", "720p", "HD") are unchanged.
+  static String formatQuality(String quality) =>
+      RegExp(r'^\d+$').hasMatch(quality) ? '${quality}p' : quality;
 }
