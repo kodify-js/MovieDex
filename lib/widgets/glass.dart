@@ -121,7 +121,7 @@ class Glass extends StatelessWidget {
         borderRadius: borderRadius,
         child: strength == GlassStrength.solid
             ? body
-            : BackdropFilter(filter: _filter(strength), child: body),
+            : BackdropFilter.grouped(filter: _filter(strength), child: body),
       ),
     );
   }

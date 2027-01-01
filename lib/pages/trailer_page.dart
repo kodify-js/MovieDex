@@ -4,8 +4,6 @@
 //
 // Part of MovieDex - MIT Licensed
 
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +14,7 @@ import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/orientation.dart';
 import 'package:moviedex/widgets/glass.dart';
+import 'package:moviedex/widgets/player_route.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -34,7 +33,7 @@ class TrailerPage extends StatefulWidget {
   static Future<void> open(BuildContext context,
       {required String title, required List<Trailer> trailers}) async {
     if (EmbedPlayerPage.isSupported) {
-      await Navigator.of(context).push(MaterialPageRoute(
+      await Navigator.of(context).push(PlayerRoute(
           builder: (_) => TrailerPage(title: title, trailers: trailers)));
       return;
     }
@@ -100,12 +99,12 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
   late final WebViewController _controller;
   late Trailer _trailer = widget.trailers.first;
   bool _loading = true;
+  bool _stopped = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _enterFullScreen();
     if (SettingsService.instance.keepScreenOn) {
       WakelockPlus.enable().catchError((_) {});
     }
@@ -138,31 +137,29 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     WakelockPlus.disable().catchError((_) {});
-    // Stops the audio, which can outlive the page.
-    _controller
-        .loadHtmlString('<html><body></body></html>')
-        .catchError((Object _) {});
-    restoreUiAfterPlayer();
+    _stop();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _enterFullScreen();
+    if (state == AppLifecycleState.resumed && PlayerRoute.isOpen(context)) {
+      enterPlayerUi();
+    }
   }
 
-  void _enterFullScreen() {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
-        .catchError((_) {});
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]).catchError((_) {});
+  /// Stops the audio, which can outlive the page.
+  void _stop() {
+    if (_stopped) return;
+    _stopped = true;
+    _controller
+        .loadHtmlString('<html><body></body></html>')
+        .catchError((Object _) {});
   }
 
   void _load() {
-    final src = Uri.https('www.youtube-nocookie.com', '/embed/${_trailer.key}', {
+    final src =
+        Uri.https('www.youtube-nocookie.com', '/embed/${_trailer.key}', {
       'autoplay': '1',
       'playsinline': '1',
       'rel': '0',
@@ -220,54 +217,60 @@ iframe { border: 0; width: 100%; height: 100%; display: block; }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Row(
-              children: [
-                IconButton(
-                  tooltip: 'Back',
-                  icon: const Icon(AppIcons.back, color: Colors.white),
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-                Expanded(
-                  child: Text(
-                    '${widget.title} · ${_trailer.name}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600),
-                  ),
-                ),
-                if (widget.trailers.length > 1)
-                  IconButton(
-                    tooltip: 'More trailers',
-                    icon: const Icon(AppIcons.queue, color: Colors.white),
-                    onPressed: _choose,
-                  ),
-                IconButton(
-                  tooltip: 'Open in YouTube',
-                  icon: const Icon(AppIcons.openExternal, color: Colors.white),
-                  onPressed: () =>
-                      TrailerPage._openInBrowser(context, _trailer.watchUrl),
-                ),
-              ],
-            ),
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
+    return PopScope(
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) _stop();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Column(
+            children: [
+              Row(
                 children: [
-                  WebViewWidget(controller: _controller),
-                  if (_loading)
-                    const Center(child: CircularProgressIndicator()),
+                  IconButton(
+                    tooltip: 'Back',
+                    icon: const Icon(AppIcons.back, color: Colors.white),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${widget.title} · ${_trailer.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (widget.trailers.length > 1)
+                    IconButton(
+                      tooltip: 'More trailers',
+                      icon: const Icon(AppIcons.queue, color: Colors.white),
+                      onPressed: _choose,
+                    ),
+                  IconButton(
+                    tooltip: 'Open in YouTube',
+                    icon:
+                        const Icon(AppIcons.openExternal, color: Colors.white),
+                    onPressed: () =>
+                        TrailerPage._openInBrowser(context, _trailer.watchUrl),
+                  ),
                 ],
               ),
-            ),
-          ],
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    WebViewWidget(controller: _controller),
+                    if (_loading)
+                      const Center(child: CircularProgressIndicator()),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

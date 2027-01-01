@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:moviedex/components/responsive_navigation.dart';
 import 'package:moviedex/pages/discover_page.dart';
@@ -6,6 +8,7 @@ import 'package:moviedex/pages/library_page.dart';
 import 'package:moviedex/pages/profile_page.dart';
 import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/widgets/motion.dart';
 
@@ -47,6 +50,9 @@ class _HomePageState extends State<HomePage>
 
   void _select(int index) {
     if (index == _index) return;
+    if (index == 0) {
+      unawaited(WatchHistoryService.instance.syncContinueWatching());
+    }
     setState(() {
       _index = index;
       _visited.add(index);

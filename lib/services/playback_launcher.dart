@@ -11,6 +11,7 @@ import 'package:moviedex/pages/embed_player_page.dart';
 import 'package:moviedex/pages/watch_page.dart';
 import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/widgets/player_route.dart';
 
 class PlaybackLauncher {
   PlaybackLauncher._();
@@ -42,7 +43,7 @@ class PlaybackLauncher {
       return;
     }
 
-    await Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(PlayerRoute(
       builder: (_) => WatchPage(
         data: data,
         episodeNumber: episode,
@@ -78,7 +79,7 @@ class PlaybackLauncher {
       }
       return;
     }
-    await Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(PlayerRoute(
       builder: (_) => EmbedPlayerPage(
         data: data,
         season: season,

@@ -67,6 +67,7 @@ class _InfopageState extends State<Infopage> {
   ContentStore? storage;
   bool _isInList = false;
   bool _isProcessing = false;
+  bool _isSharing = false;
   final M3U8DownloaderService _downloader = M3U8DownloaderService();
   bool _isLoadingStream = false;
   String? airDate;
@@ -651,21 +652,24 @@ class _InfopageState extends State<Infopage> {
         bottom: false,
         child: Padding(
           padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              GlassIconButton(
-                icon: AppIcons.back,
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-              ),
-              GlassIconButton(
-                icon: AppIcons.search,
-                tooltip: 'Search',
-                onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SearchPage())),
-              ),
-            ],
+          // One blur for both buttons.
+          child: BackdropGroup(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                GlassIconButton(
+                  icon: AppIcons.back,
+                  tooltip: 'Back',
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+                GlassIconButton(
+                  icon: AppIcons.search,
+                  tooltip: 'Search',
+                  onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const SearchPage())),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -843,12 +847,34 @@ class _InfopageState extends State<Infopage> {
     );
   }
 
-  Widget _buildShareAction(Contentclass data) {
-    return _buildIconAction(
-      icon: const Icon(AppIcons.share, color: Colors.white, size: 26),
-      label: 'Share',
-      onPressed: () =>
-          ShareService.shareContent(data.id, data.type, data.title),
+  Future<void> _share(BuildContext context, Contentclass data) async {
+    if (_isSharing) return;
+    setState(() => _isSharing = true);
+    try {
+      await ShareService.shareContent(context, data);
+    } finally {
+      if (mounted) setState(() => _isSharing = false);
+    }
+  }
+
+  Widget _buildShareAction(Contentclass data, {bool wide = false}) {
+    return Builder(
+      builder: (context) {
+        final label = _isSharing ? 'Preparing…' : 'Share';
+        final onPressed = _isSharing ? null : () => _share(context, data);
+        if (wide) {
+          return GlassButton.icon(
+            icon: AppIcons.share,
+            label: label,
+            onPressed: onPressed,
+          );
+        }
+        return _buildIconAction(
+          icon: const Icon(AppIcons.share, color: Colors.white, size: 26),
+          label: label,
+          onPressed: onPressed,
+        );
+      },
     );
   }
 
@@ -1094,12 +1120,7 @@ class _InfopageState extends State<Infopage> {
               label: _isInList ? 'Remove from My List' : 'Add to My List',
               onPressed: _isProcessing ? null : () => _toggleList(data),
             ),
-            GlassButton.icon(
-              icon: AppIcons.share,
-              label: 'Share',
-              onPressed: () =>
-                  ShareService.shareContent(data.id, data.type, data.title),
-            ),
+            _buildShareAction(data, wide: true),
           ],
         ),
       ],

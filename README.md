@@ -1,6 +1,6 @@
 <h1 align="center">MovieDex</h1>
 
-![MovieDex cover showing the current logo alongside Home, title details, and Discover on mobile](.github/images/moviedex-cover.webp)
+![MovieDex cover showing the current logo alongside Home, title details, and Discover on mobile](assets/images/moviedex-cover.webp)
 
 <p align="center">
   Discover movies, TV shows, and anime. Save what interests you, pick up where you left off, and take downloads offline.
@@ -17,7 +17,7 @@ MovieDex is an open-source Flutter app for browsing and watching movies, shows, 
 ## What you can do
 
 - **Find something to watch.** Browse trending titles, use Explore to combine genres with year, rating, runtime, and language filters, or turn on Anime mode for anime-focused browsing and search.
-- **Watch and resume.** Open trailers from title details, switch streaming servers, and pick up a movie or episode from Continue Watching. Use Library to open a local video or paste a media link.
+- **Watch and resume.** Open trailers from title details, switch streaming servers, and pick up a movie or episode from Continue Watching. Use Library to open a local video or paste a media link. Share a title with its poster on Android, iOS, and macOS.
 - **Watch offline.** Queue downloads, pause and resume them across restarts, and play completed downloads from Library. Choose a storage location and enable Wi-Fi-only downloads in Settings.
 - **Set up playback your way.** Change subtitle styling, seek intervals, playback speed, and the default player. Customize the interface with an AMOLED theme, a custom accent, larger text, or reduced motion.
 
@@ -90,6 +90,8 @@ python3 scripts/setup_appwrite.py \
 The script prompts for the server API key or reads `APPWRITE_API_KEY` from the shell environment. It provisions the `moviedex` database and three tables for watch history, saved titles, and Continue Watching, with per-user row permissions. Merge the client configuration it prints into `env.json` and rebuild.
 
 For an existing setup, rerun the script against the same project and database to provision any missing tables. Pass `--database-id` if you use a custom database ID. If setup returns 401 or 403, check that the key belongs to the project at the supplied endpoint and has all eight scopes. For a self-hosted server behind a reverse proxy, check that it forwards the `X-Appwrite-Project` and `X-Appwrite-Key` headers.
+
+Continue Watching syncs native playback progress when you're signed in with sync enabled. The app uses the `continue_watching` table by default. Set `APPWRITE_CONTINUE_WATCHING_COLLECTION` if your table has a different ID.
 
 ## Playback and downloads
 

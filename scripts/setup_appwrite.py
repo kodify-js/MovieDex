@@ -202,7 +202,8 @@ def provision_table(appwrite, tables_path, table_id, name):
     columns = [
         ("content_id", "integer", True, {}),
         ("added_at", "datetime", True, {}),
-        *((key, "varchar", True, {"size": size}) for key, size in STRING_COLUMNS.items()),
+        *((key, "varchar", True, {"size": size})
+          for key, size in STRING_COLUMNS.items()),
     ]
     if table_id == "continue_watching":
         columns.extend([

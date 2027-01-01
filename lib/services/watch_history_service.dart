@@ -247,7 +247,7 @@ class WatchHistoryService {
         durationMs: duration.inMilliseconds,
       ),
     );
-    if (!_canSyncProgress) return;
+    if (!_canSyncProgress || _progressAccount == null) return;
     if (syncNow) {
       unawaited(syncContinueWatching());
     } else {

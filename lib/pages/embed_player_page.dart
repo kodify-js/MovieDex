@@ -23,6 +23,7 @@ import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/utils/orientation.dart';
 import 'package:moviedex/utils/utils.dart';
+import 'package:moviedex/widgets/player_route.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -147,6 +148,7 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
 
   /// Counts page loads; events from an earlier one are ignored.
   int _loadId = 0;
+  bool _stopped = false;
 
   /// Where the page being loaded should start.
   Duration? _startAt;
@@ -201,7 +203,6 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
 
     if (!EmbedPlayerPage.isSupported) return;
 
-    _enterFullScreen();
     if (SettingsService.instance.keepScreenOn) {
       WakelockPlus.enable().catchError((_) {});
     }
@@ -218,22 +219,17 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     unawaited(_saveProgress(flush: true));
     if (EmbedPlayerPage.isSupported) {
       if (!_switching) WakelockPlus.disable().catchError((_) {});
-      // Stop any audio still playing in the page.
-      try {
-        _controller
-            ?.loadHtmlString('<html><body></body></html>')
-            .catchError((Object _) {});
-      } catch (_) {}
-      // The native player has already set these up for itself.
-      if (!_switching) restoreUiAfterPlayer();
+      _stopPage();
     }
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && EmbedPlayerPage.isSupported) {
-      _enterFullScreen();
+    if (state == AppLifecycleState.resumed &&
+        EmbedPlayerPage.isSupported &&
+        PlayerRoute.isOpen(context)) {
+      enterPlayerUi();
     } else if (state == AppLifecycleState.paused) {
       unawaited(_saveProgress(flush: true));
     }
@@ -243,15 +239,18 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   // Setup
   // ---------------------------------------------------------------------------
 
-  void _enterFullScreen() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky,
-        overlays: []).catchError((_) {});
-    if (Platform.isAndroid || Platform.isIOS) {
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]).catchError((_) {});
-    }
+  /// Stops any audio still playing in the page, which is being closed.
+  void _stopPage() {
+    if (_stopped) return;
+    _stopped = true;
+    // Later events come from the blank page.
+    _loadId++;
+    try {
+      _controller?.setNavigationDelegate(NavigationDelegate());
+      _controller
+          ?.loadHtmlString('<html><body></body></html>')
+          .catchError((Object _) {});
+    } catch (_) {}
   }
 
   String get _userAgent {
@@ -431,8 +430,8 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
       }
     }
     final ended = event.kind == EmbedEventKind.ended;
-    unawaited(_saveProgress(
-        flush: ended || event.kind == EmbedEventKind.paused));
+    unawaited(
+        _saveProgress(flush: ended || event.kind == EmbedEventKind.paused));
 
     if (ended &&
         !_server.playsNextEpisode &&
@@ -804,7 +803,7 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     }
     final episode =
         _episodes?.where((item) => item.episode == _episode).firstOrNull;
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
+    Navigator.of(context).pushReplacement(PlayerRoute(
       builder: (_) => WatchPage(
         data: widget.data,
         seasonNumber: _season,
@@ -839,7 +838,12 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     return PopScope(
       canPop: _customWidget == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleBack();
+        if (didPop) {
+          unawaited(_saveProgress(flush: true));
+          _stopPage();
+        } else {
+          _handleBack();
+        }
       },
       child: Scaffold(
         backgroundColor: Colors.black,

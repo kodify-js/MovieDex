@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/api.dart';
 import 'package:moviedex/api/class/content_class.dart';
-import 'package:flutter/services.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/class/server_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
@@ -17,6 +16,7 @@ import 'package:http/http.dart' as http;
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/pages/embed_player_page.dart';
 import 'package:moviedex/utils/orientation.dart';
+import 'package:moviedex/widgets/player_route.dart';
 import 'package:moviedex/widgets/player_waiting.dart';
 
 class WatchPage extends StatefulWidget {
@@ -228,9 +228,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       _loadEpisodes();
     }
 
-    // Set full immersive mode with improved reliability
-    _setImmersiveMode();
-
     _start();
   }
 
@@ -264,30 +261,10 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     });
   }
 
-  // Add method to set immersive mode reliably
-  void _setImmersiveMode() {
-    // Use a slight delay to ensure it works after any system UI changes
-    Future.delayed(const Duration(milliseconds: 100), () {
-      if (!mounted) return;
-      // Enter fullscreen mode - hide system UI
-      SystemChrome.setEnabledSystemUIMode(
-        SystemUiMode.immersiveSticky,
-        overlays: [],
-      );
-
-      // Set landscape orientation for all platforms
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeRight,
-        DeviceOrientation.landscapeLeft,
-      ]);
-    });
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // When app is resumed, ensure we restore immersive mode
-      _setImmersiveMode();
+    if (state == AppLifecycleState.resumed && PlayerRoute.isOpen(context)) {
+      enterPlayerUi();
     }
   }
 
@@ -548,10 +525,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     // Unregister lifecycle observer
     WidgetsBinding.instance.removeObserver(this);
     textEditingController.dispose();
-
-    // Restore system UI and the app-wide orientation policy, unless the next
-    // player has already set them up for itself.
-    if (!_switching) restoreUiAfterPlayer();
     super.dispose();
   }
 
@@ -587,7 +560,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     setState(() => _switching = true);
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
+    Navigator.of(context).pushReplacement(PlayerRoute(
       builder: (_) => EmbedPlayerPage(
         data: widget.data,
         season: season,

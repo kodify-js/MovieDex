@@ -44,6 +44,16 @@ abstract final class MediaPlatform {
     }
   }
 
+  /// Skips Android's rotation animation while [on].
+  static Future<void> setInstantTurn(bool on) async {
+    if (!_android) return;
+    try {
+      await _channel.invokeMethod<void>('instantTurn', on);
+    } catch (e) {
+      debugPrint('Could not change the rotation animation: $e');
+    }
+  }
+
   static Future<bool> get pictureInPictureAvailable async {
     if (!_android) return false;
     try {

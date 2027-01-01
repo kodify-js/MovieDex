@@ -40,7 +40,6 @@ import 'package:moviedex/components/next_episode_button.dart';
 import 'package:moviedex/services/m3u_playlist.dart';
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/system_media_playback.dart';
-import 'package:moviedex/utils/orientation.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:moviedex/widgets/player_keyboard.dart';
 import 'package:moviedex/widgets/player_tap_area.dart';
@@ -478,10 +477,10 @@ class _ContentPlayerState extends State<ContentPlayer>
       );
       final headers = stream.headersFor(url);
       final uri = Uri.parse(url);
-      final format = M3uPlaylist.hasExtension(uri) ||
-              stream.formatHint == VideoFormat.hls
-          ? VideoFormat.hls
-          : VideoFormat.other;
+      final format =
+          M3uPlaylist.hasExtension(uri) || stream.formatHint == VideoFormat.hls
+              ? VideoFormat.hls
+              : VideoFormat.other;
       _logPlayback('Initializing host=${uri.host} format=${format.name} '
           'originHeader=${headers.containsKey('origin')} '
           'refererHeader=${headers.containsKey('referer')}');
@@ -519,8 +518,7 @@ class _ContentPlayerState extends State<ContentPlayer>
       );
 
       if (!mounted || !identical(_controller, controller)) return;
-      startPosition ??=
-          _hasStartedPlayback ? _position : widget.startPosition;
+      startPosition ??= _hasStartedPlayback ? _position : widget.startPosition;
       if (startPosition == null &&
           !_hasStartedPlayback &&
           (widget.resumeFromProgress ||
@@ -899,14 +897,10 @@ class _ContentPlayerState extends State<ContentPlayer>
     _seekRewindAnimationController.dispose();
 
     // Exit fullscreen if active before disposing
-    if (_isFullScreen) {
-      if (_isDesktopPlatform) {
-        windowManager.setFullScreen(false).catchError((error) {
-          debugPrint('Error exiting fullscreen on dispose: $error');
-        });
-      } else {
-        restoreUiAfterPlayer();
-      }
+    if (_isFullScreen && _isDesktopPlatform) {
+      windowManager.setFullScreen(false).catchError((error) {
+        debugPrint('Error exiting fullscreen on dispose: $error');
+      });
     }
 
     super.dispose();
@@ -1520,57 +1514,55 @@ class _ContentPlayerState extends State<ContentPlayer>
                     ? Column(
                         children: [
                           ...settingElements.map(
-                              (element) => ListTile(
-                                onTap: () =>
-                                    _showSettingsOptions(element.toLowerCase()),
-                                title: Text(
-                                  element,
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                                trailing: SizedBox(
-                                  width:
-                                      120, // Constrain width of trailing widget
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          element == 'Quality'
-                                              ? _currentQuality
-                                              : element == 'Language'
-                                                  ? _currentLanguage
-                                                  : element == 'Subtitles'
-                                                      ? (_currentSubtitle
-                                                              ?.label ??
-                                                          'Off')
-                                                      : element == 'Servers'
-                                                          ? (widget.servers
-                                                                  .isNotEmpty
-                                                              ? widget
-                                                                  .servers[widget
-                                                                      .currentServerIndex]
-                                                                  .name
-                                                              : 'Default')
-                                                          : _playbackSpeed ==
-                                                                  1.0
-                                                              ? 'Normal'
-                                                              : '${_playbackSpeed}x',
-                                          style: TextStyle(
-                                            color:
-                                                Colors.white.withOpacity(0.7),
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
+                            (element) => ListTile(
+                              onTap: () =>
+                                  _showSettingsOptions(element.toLowerCase()),
+                              title: Text(
+                                element,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              trailing: SizedBox(
+                                width:
+                                    120, // Constrain width of trailing widget
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        element == 'Quality'
+                                            ? _currentQuality
+                                            : element == 'Language'
+                                                ? _currentLanguage
+                                                : element == 'Subtitles'
+                                                    ? (_currentSubtitle
+                                                            ?.label ??
+                                                        'Off')
+                                                    : element == 'Servers'
+                                                        ? (widget.servers
+                                                                .isNotEmpty
+                                                            ? widget
+                                                                .servers[widget
+                                                                    .currentServerIndex]
+                                                                .name
+                                                            : 'Default')
+                                                        : _playbackSpeed == 1.0
+                                                            ? 'Normal'
+                                                            : '${_playbackSpeed}x',
+                                        style: TextStyle(
+                                          color: Colors.white.withOpacity(0.7),
                                         ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(width: 4),
-                                      Icon(Icons.chevron_right,
-                                          color: Colors.white.withOpacity(0.7)),
-                                    ],
-                                  ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.chevron_right,
+                                        color: Colors.white.withOpacity(0.7)),
+                                  ],
                                 ),
                               ),
                             ),
+                          ),
                           if (widget.onUseWebPlayer != null)
                             ListTile(
                               onTap: _useWebPlayer,
@@ -1898,138 +1890,144 @@ class _ContentPlayerState extends State<ContentPlayer>
         !_isEpisodesVisible &&
         !_isSettingsVisible;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: PlayerKeyboard(
-        focusNode: _playerFocusNode,
-        onShortcut: _handleShortcut,
-        child: Stack(
-          children: [
-            Center(
-              child: Container(
-                width: MediaQuery.of(context).size.width,
-                height: MediaQuery.of(context).size.height,
-                color: Colors.black,
-                // Pinch to zoom only; double taps belong to seeking.
-                child: InteractiveViewer(
-                  minScale: 1,
-                  maxScale: 2.5,
-                  panEnabled: !_isLocked,
-                  scaleEnabled: !_isLocked,
-                  child: SizedBox(
-                    width: MediaQuery.of(context).size.width,
-                    height: MediaQuery.of(context).size.height,
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: _controller!.value.isInitialized
-                            ? _controller!.value.aspectRatio
-                            : 16 / 9,
-                        child: VideoPlayer(_controller!),
+    return PopScope(
+      // Silent while the page fades out.
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) _controller?.pause();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: PlayerKeyboard(
+          focusNode: _playerFocusNode,
+          onShortcut: _handleShortcut,
+          child: Stack(
+            children: [
+              Center(
+                child: Container(
+                  width: MediaQuery.of(context).size.width,
+                  height: MediaQuery.of(context).size.height,
+                  color: Colors.black,
+                  // Pinch to zoom only; double taps belong to seeking.
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 2.5,
+                    panEnabled: !_isLocked,
+                    scaleEnabled: !_isLocked,
+                    child: SizedBox(
+                      width: MediaQuery.of(context).size.width,
+                      height: MediaQuery.of(context).size.height,
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: _controller!.value.isInitialized
+                              ? _controller!.value.aspectRatio
+                              : 16 / 9,
+                          child: VideoPlayer(_controller!),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
 
-            // The title's artwork until the first frame is ready.
-            if (!_isInitialized)
+              // The title's artwork until the first frame is ready.
+              if (!_isInitialized)
+                Positioned.fill(
+                  child: PlayerBackdrop(imageUrl: widget.data.backdrop),
+                ),
+
+              // Controls Layer - make sure it's above the video
               Positioned.fill(
-                child: PlayerBackdrop(imageUrl: widget.data.backdrop),
-              ),
-
-            // Controls Layer - make sure it's above the video
-            Positioned.fill(
-              child: Stack(
-                children: [
-                  if (_showRewindIndicator || _showForwardIndicator)
-                    _buildSeekIndicators(),
-                  _buildTapOverlay(),
-                  if (_isCountrollesVisible &&
-                      !_isLocked &&
-                      !_isEpisodesVisible)
-                    _buildControlsOverlay(),
-                  if (showNextEpisode)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: MediaQuery.paddingOf(context).bottom +
-                          (_isCountrollesVisible ? 104 : 12),
-                      child: Align(
-                        alignment: Alignment.bottomRight,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 340),
-                          child: NextEpisodeButton(
-                            key: ValueKey(
-                                (nextEpisode.season, nextEpisode.episode)),
-                            episode: nextEpisode,
-                            autoAdvance: _completed &&
-                                _autoPlayNext &&
-                                !_autoAdvanceDismissed,
-                            onPlay: () => _handleEpisodeSelected(nextEpisode),
-                            onCancel: () =>
-                                setState(() => _autoAdvanceDismissed = true),
+                child: Stack(
+                  children: [
+                    if (_showRewindIndicator || _showForwardIndicator)
+                      _buildSeekIndicators(),
+                    _buildTapOverlay(),
+                    if (_isCountrollesVisible &&
+                        !_isLocked &&
+                        !_isEpisodesVisible)
+                      _buildControlsOverlay(),
+                    if (showNextEpisode)
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: MediaQuery.paddingOf(context).bottom +
+                            (_isCountrollesVisible ? 104 : 12),
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 340),
+                            child: NextEpisodeButton(
+                              key: ValueKey(
+                                  (nextEpisode.season, nextEpisode.episode)),
+                              episode: nextEpisode,
+                              autoAdvance: _completed &&
+                                  _autoPlayNext &&
+                                  !_autoAdvanceDismissed,
+                              onPlay: () => _handleEpisodeSelected(nextEpisode),
+                              onCancel: () =>
+                                  setState(() => _autoAdvanceDismissed = true),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  if (_isSettingsVisible) _buildSettingsMenu(),
-                  if (_isLocked) _buildLockButton(),
-                ],
+                    if (_isSettingsVisible) _buildSettingsMenu(),
+                    if (_isLocked) _buildLockButton(),
+                  ],
+                ),
               ),
-            ),
 
-            // Add subtitle overlay to the Stack
-            if (_subtitlesEnabled &&
-                _currentSubtitleText != "" &&
-                _currentSubtitleText != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: _isCountrollesVisible ? 106 : 24,
-                child: IgnorePointer(
-                    child: Center(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: SettingsService.instance.subtitleBackground
-                          ? Colors.black.withValues(alpha: 0.7)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Directionality(
-                      textDirection: _isRTL(_currentSubtitleText!)
-                          ? TextDirection.rtl
-                          : TextDirection.ltr,
-                      child: Text(
-                        _currentSubtitleText!,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: SettingsService.instance.subtitleFontSize,
-                          fontFamily:
-                              'Arial', // Use a font that supports Arabic well
-                          shadows: const [
-                            Shadow(
-                              blurRadius: 4.0,
-                              color: Colors.black,
-                              offset: Offset(2.0, 2.0),
-                            ),
-                          ],
+              // Add subtitle overlay to the Stack
+              if (_subtitlesEnabled &&
+                  _currentSubtitleText != "" &&
+                  _currentSubtitleText != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: _isCountrollesVisible ? 106 : 24,
+                  child: IgnorePointer(
+                      child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: SettingsService.instance.subtitleBackground
+                            ? Colors.black.withValues(alpha: 0.7)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Directionality(
+                        textDirection: _isRTL(_currentSubtitleText!)
+                            ? TextDirection.rtl
+                            : TextDirection.ltr,
+                        child: Text(
+                          _currentSubtitleText!,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: SettingsService.instance.subtitleFontSize,
+                            fontFamily:
+                                'Arial', // Use a font that supports Arabic well
+                            shadows: const [
+                              Shadow(
+                                blurRadius: 4.0,
+                                color: Colors.black,
+                                offset: Offset(2.0, 2.0),
+                              ),
+                            ],
+                          ),
+                          textAlign: TextAlign.center,
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
-                  ),
-                )),
-              ),
-            if (_hud case final hud?)
-              Positioned.fill(
-                child:
-                    PlayerHud(icon: hud.icon, text: hud.text, level: hud.level),
-              ),
-            if (_isEpisodesVisible) _buildEpisodePanel(),
-          ],
+                  )),
+                ),
+              if (_hud case final hud?)
+                Positioned.fill(
+                  child: PlayerHud(
+                      icon: hud.icon, text: hud.text, level: hud.level),
+                ),
+              if (_isEpisodesVisible) _buildEpisodePanel(),
+            ],
+          ),
         ),
       ),
     );

@@ -13,12 +13,12 @@ import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/subtitle_service.dart';
 import 'package:moviedex/services/system_media_playback.dart';
 import 'package:moviedex/utils/app_icons.dart';
-import 'package:moviedex/utils/orientation.dart';
 import 'package:moviedex/widgets/ambient.dart';
 import 'package:moviedex/widgets/motion.dart';
 import 'package:moviedex/widgets/page_header.dart';
 import 'package:moviedex/widgets/player_keyboard.dart';
 import 'package:moviedex/widgets/player_sheet.dart';
+import 'package:moviedex/widgets/player_route.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -86,7 +86,9 @@ Future<void> openMedia(BuildContext context, List<MediaItem> queue,
     index = queue.indexWhere((m) => identical(m, selected));
     if (!context.mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute(
+      PlayerRoute(
+        // Turns to suit the video once it is known.
+        landscape: false,
         builder: (_) =>
             LocalPlayerPage(queue: queue, index: index, remember: remember),
       ),
@@ -234,7 +236,6 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _saveTimer =
         Timer.periodic(const Duration(seconds: 5), (_) => _savePosition());
     MediaPlatform.inPictureInPicture.addListener(_onPictureInPicture);
@@ -250,7 +251,7 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
 
   /// Turns the phone to suit the video, unless the user rotated it.
   void _orient(bool landscape) {
-    if (!_mobile) return;
+    if (!_mobile || !PlayerRoute.isOpen(context)) return;
     _landscape = landscape;
     SystemChrome.setPreferredOrientations(landscape
         ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
@@ -911,7 +912,6 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
     if (_fullscreen) {
       unawaited(windowManager.setFullScreen(false).catchError((_) {}));
     }
-    restoreUiAfterPlayer();
     super.dispose();
   }
 
@@ -930,7 +930,9 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
     return PopScope(
       canPop: !_locked,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) {
+        if (popped) {
+          _controller?.pause();
+        } else {
           // Locked: show how to unlock instead of closing.
           setState(() => _showControls = true);
           _scheduleHide();
@@ -979,7 +981,9 @@ class _LocalPlayerPageState extends State<LocalPlayerPage> {
                 IgnorePointer(
                   child: Padding(
                     padding: EdgeInsets.only(
-                        right: _showQueue && !pip && UpNextPanel.fitsBeside(context)
+                        right: _showQueue &&
+                                !pip &&
+                                UpNextPanel.fitsBeside(context)
                             ? 380
                             : 0),
                     child: const Center(child: CircularProgressIndicator()),

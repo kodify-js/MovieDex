@@ -1,7 +1,9 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:moviedex/components/cached_poster.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:moviedex/widgets/glass.dart';
 import 'package:moviedex/widgets/motion.dart';
 
@@ -30,20 +32,7 @@ class Ambient extends StatelessWidget {
                   ? const SizedBox.expand(key: ValueKey('none'))
                   : SizedBox.expand(
                       key: ValueKey(url),
-                      child: Opacity(
-                        opacity: 0.4,
-                        // Decoded tiny: cheap, and already soft before blur.
-                        child: ImageFiltered(
-                          imageFilter: ui.ImageFilter.blur(
-                              sigmaX: 48, sigmaY: 48, tileMode: TileMode.clamp),
-                          child: CachedPoster(
-                            imageUrl: url,
-                            decodeWidth: 48,
-                            showPlaceholder: false,
-                            showError: false,
-                          ),
-                        ),
-                      ),
+                      child: _BlurredArt(url),
                     ),
             ),
           DecoratedBox(
@@ -62,6 +51,100 @@ class Ambient extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Artwork blurred once into a tiny image. A live blur of the whole screen
+/// would be drawn again for every frame of scrolling.
+class _BlurredArt extends StatefulWidget {
+  final String url;
+  const _BlurredArt(this.url);
+
+  @override
+  State<_BlurredArt> createState() => _BlurredArtState();
+}
+
+class _BlurredArtState extends State<_BlurredArt>
+    with SingleTickerProviderStateMixin {
+  static const _opacity = 0.4;
+  static const _sigma = 48.0;
+  static const _width = 64;
+
+  late final AnimationController _fade = AnimationController(
+      vsync: this, upperBound: _opacity, duration: Motion.medium);
+  ImageStream? _stream;
+  late final _listener = ImageStreamListener(_bake, onError: (_, __) {});
+  ui.Image? _image;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_stream != null) return;
+    _stream = ResizeImage(
+      CachedNetworkImageProvider(widget.url,
+          cacheManager: DefaultCacheManager()),
+      width: _width,
+    ).resolve(createLocalImageConfiguration(context))
+      ..addListener(_listener);
+  }
+
+  Future<void> _bake(ImageInfo info, bool _) async {
+    final source = info.image;
+    final bounds =
+        Offset.zero & Size(source.width.toDouble(), source.height.toDouble());
+    // The image will cover the screen, and the blur grows with it.
+    final screen = MediaQuery.sizeOf(context);
+    final scale =
+        math.max(screen.width / bounds.width, screen.height / bounds.height);
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder)
+      ..clipRect(bounds)
+      ..drawImage(
+          source,
+          Offset.zero,
+          Paint()
+            ..imageFilter = ui.ImageFilter.blur(
+                sigmaX: _sigma / scale,
+                sigmaY: _sigma / scale,
+                tileMode: TileMode.clamp));
+    final picture = recorder.endRecording();
+    try {
+      final baked = await picture.toImage(source.width, source.height);
+      if (!mounted) {
+        baked.dispose();
+        return;
+      }
+      setState(() {
+        _image?.dispose();
+        _image = baked;
+      });
+      if (Motion.reduced(context)) {
+        _fade.value = _opacity;
+      } else {
+        _fade.forward();
+      }
+    } catch (e) {
+      debugPrint('Could not blur artwork: $e');
+    } finally {
+      picture.dispose();
+      info.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stream?.removeListener(_listener);
+    _fade.dispose();
+    _image?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RawImage(
+        image: _image,
+        fit: BoxFit.cover,
+        opacity: _fade,
+        filterQuality: FilterQuality.medium,
+      );
 }
 
 /// Scaffold for pages pushed above the shell, lit by [imageUrl].

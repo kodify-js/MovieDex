@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
@@ -12,7 +11,7 @@ import 'package:moviedex/services/settings_service.dart';
 /// "Lock portrait on phones" is enabled; tablets, foldables and desktops may
 /// rotate freely.
 Future<void> applyOrientationPolicy() async {
-  if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+  if (!locksPlayerOrientation) return;
   try {
     final view = PlatformDispatcher.instance.implicitView;
     final shortestSide = view == null
@@ -27,6 +26,27 @@ Future<void> applyOrientationPolicy() async {
     }
   } catch (e) {
     debugPrint('Could not apply orientation policy: $e');
+  }
+}
+
+/// Whether players turn the screen here.
+bool get locksPlayerOrientation =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
+
+/// Hides the system bars and, with [landscape], turns phones sideways.
+Future<void> enterPlayerUi({bool landscape = true}) async {
+  try {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (landscape && locksPlayerOrientation) {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
+  } catch (e) {
+    debugPrint('Could not enter full screen: $e');
   }
 }
 

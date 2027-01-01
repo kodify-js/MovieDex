@@ -93,7 +93,8 @@ class _BrowseViewState extends State<BrowseView> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
                   if (widget.header != null)
-                    SliverToBoxAdapter(child: widget.header),
+                    SliverToBoxAdapter(
+                        key: const ValueKey('header'), child: widget.header),
                   if (failed)
                     SliverToBoxAdapter(
                       child: Padding(
@@ -112,6 +113,7 @@ class _BrowseViewState extends State<BrowseView> {
                     )
                   else
                     SliverToBoxAdapter(
+                      key: const ValueKey('hero'),
                       child: AnimatedSwitcher(
                         duration: Motion.of(context, Motion.long),
                         switchInCurve: Motion.enter,
@@ -133,7 +135,8 @@ class _BrowseViewState extends State<BrowseView> {
                       ),
                     ),
                   if (widget.local != null)
-                    SliverToBoxAdapter(child: widget.local),
+                    SliverToBoxAdapter(
+                        key: const ValueKey('local'), child: widget.local),
                   if (loading)
                     SliverList.builder(
                       itemCount: 2,
@@ -141,6 +144,7 @@ class _BrowseViewState extends State<BrowseView> {
                     )
                   else if (!failed)
                     SliverMaxWidth(
+                      key: const ValueKey('rows'),
                       padHorizontally: false,
                       sliver: SliverList.builder(
                         itemCount: widget.rows.length,

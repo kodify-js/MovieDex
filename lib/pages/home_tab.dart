@@ -117,23 +117,24 @@ class _HomeTabState extends State<HomeTab> {
                 ),
               ],
             ),
-      fetchFeatured: () => _animeMode
-          ? _anime(ContentType.tv)
-          : _popular(ContentType.movie),
+      fetchFeatured: () =>
+          _animeMode ? _anime(ContentType.tv) : _popular(ContentType.movie),
       local: const _YourContent(),
       rows: _animeMode ? _animeRows : _rows,
     );
-    if (!compact) return view;
+    // The same tree at every width: turning the phone must not throw away the
+    // loaded page and its scroll position.
     return Stack(
       children: [
         NotificationListener<ScrollNotification>(
             onNotification: _onScroll, child: view),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: _HomeBar(opacity: _headerOpacity, onSearch: _openSearch),
-        ),
+        if (compact)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: _HomeBar(opacity: _headerOpacity, onSearch: _openSearch),
+          ),
       ],
     );
   }

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Rational
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -61,6 +62,17 @@ class MainActivity : FlutterActivity() {
                                 runOnUiThread { result.success(ok) }
                             }
                         }
+                    }
+                    "instantTurn" -> {
+                        // Players turn the screen behind a black cover of their own.
+                        window.attributes = window.attributes.apply {
+                            rotationAnimation = if (call.arguments == true) {
+                                WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+                            } else {
+                                WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE
+                            }
+                        }
+                        result.success(null)
                     }
                     "pipAvailable" -> result.success(pipAvailable)
                     "enterPip" -> result.success(
