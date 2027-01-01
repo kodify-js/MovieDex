@@ -11,6 +11,7 @@ class StreamClass {
   final List? animeEpisodes;
   final String? baseUrl;
   final VideoFormat? formatHint;
+  final Map<String, String>? requestHeaders;
   StreamClass(
       {required this.language,
       required this.url,
@@ -19,5 +20,25 @@ class StreamClass {
       this.subtitles,
       this.animeEpisodes,
       this.baseUrl,
-      this.formatHint});
+      this.formatHint,
+      this.requestHeaders});
+
+  Map<String, String> headersFor(String playbackUrl) {
+    if (playbackUrl != url) {
+      for (final source in sources) {
+        if (source.url == playbackUrl && source.requestHeaders != null) {
+          return source.requestHeaders!;
+        }
+      }
+    }
+    final base = baseUrl;
+    return requestHeaders ??
+        {
+          if (base != null && base.isNotEmpty) ...{
+            'origin':
+                base.endsWith('/') ? base.substring(0, base.length - 1) : base,
+            'referer': base.endsWith('/') ? base : '$base/',
+          },
+        };
+  }
 }

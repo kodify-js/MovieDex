@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/widgets/motion.dart';
 import 'package:moviedex/widgets/skeletons.dart';
 
@@ -23,6 +24,9 @@ class CachedPoster extends StatelessWidget {
   /// fades in over it.
   final bool showPlaceholder;
 
+  /// Whether to draw the broken-image box on failure.
+  final bool showError;
+
   const CachedPoster({
     super.key,
     required this.imageUrl,
@@ -33,6 +37,7 @@ class CachedPoster extends StatelessWidget {
     this.alignment = Alignment.center,
     this.decodeWidth,
     this.showPlaceholder = true,
+    this.showError = true,
   });
 
   @override
@@ -68,11 +73,13 @@ class CachedPoster extends StatelessWidget {
     return image;
   }
 
-  Widget _error() => Container(
-        width: width,
-        height: height,
-        color: Colors.grey[850],
-        alignment: Alignment.center,
-        child: const Icon(Icons.broken_image_outlined, color: Colors.white38),
-      );
+  Widget _error() => !showError
+      ? const SizedBox.shrink()
+      : Container(
+          width: width,
+          height: height,
+          color: const Color(0xFF212125),
+          alignment: Alignment.center,
+          child: const Icon(AppIcons.brokenImage, color: Colors.white38),
+        );
 }

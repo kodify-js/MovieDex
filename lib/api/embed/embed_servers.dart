@@ -15,6 +15,18 @@
 
 import 'package:moviedex/services/settings_service.dart';
 
+/// How a player is told where to start.
+enum EmbedResume {
+  /// With [EmbedServer.startParam] in the URL.
+  url,
+
+  /// With a `vidrift:resume` message.
+  message,
+
+  /// It has no option for it, so its video is moved.
+  video,
+}
+
 class EmbedServer {
   /// Stable id stored in settings.
   final String id;
@@ -22,11 +34,44 @@ class EmbedServer {
   final String movieTemplate;
   final String tvTemplate;
 
+  /// Shown below the name in Settings.
+  final String? description;
+
+  /// Query parameters that fit the player into the app.
+  final Map<String, String> params;
+
+  /// Extra parameters for episodes, by whether the next one should autoplay.
+  final Map<String, String> autoNextParams;
+  final Map<String, String> noAutoNextParams;
+
+  /// Query parameter for the accent color, as RRGGBB.
+  final String? accentParam;
+
+  /// CSS variables holding the accent, for players without [accentParam].
+  final List<String> accentVariables;
+
+  final EmbedResume resume;
+
+  /// Query parameter for the start position in seconds ([EmbedResume.url]).
+  final String? startParam;
+
+  /// Whether the player moves on to the next episode by itself.
+  final bool playsNextEpisode;
+
   const EmbedServer({
     required this.id,
     required this.name,
     required this.movieTemplate,
     required this.tvTemplate,
+    this.description,
+    this.params = const {},
+    this.autoNextParams = const {},
+    this.noAutoNextParams = const {},
+    this.accentParam,
+    this.accentVariables = const [],
+    this.resume = EmbedResume.video,
+    this.startParam,
+    this.playsNextEpisode = false,
   });
 
   /// Builds the embed URL for a movie or an episode.
@@ -35,14 +80,29 @@ class EmbedServer {
     required String type,
     int? season,
     int? episode,
+    String? accent,
+    Duration? startAt,
+    bool autoNext = true,
   }) {
     final isTv = type == 'tv';
     final template = isTv ? tvTemplate : movieTemplate;
-    return template
+    final url = template
         .replaceAll('{id}', '$tmdbId')
         .replaceAll('{type}', isTv ? 'tv' : 'movie')
         .replaceAll('{season}', '${season ?? 1}')
         .replaceAll('{episode}', '${episode ?? 1}');
+
+    final seconds = startAt?.inSeconds ?? 0;
+    final query = {
+      ...params,
+      if (isTv) ...autoNext ? autoNextParams : noAutoNextParams,
+      if (accentParam != null && accent != null) accentParam!: accent,
+      if (startParam != null && seconds > 0) startParam!: '$seconds',
+    };
+    if (query.isEmpty) return url;
+    final uri = Uri.parse(url);
+    return uri.replace(
+        queryParameters: {...uri.queryParameters, ...query}).toString();
   }
 
   /// Host of this server (used to keep navigation inside the player).
@@ -64,49 +124,48 @@ class EmbedServers {
 
   static const List<EmbedServer> builtIn = [
     EmbedServer(
-      id: 'vidsrc_xyz',
-      name: 'VidSrc',
-      movieTemplate: 'https://vidsrc.xyz/embed/movie?tmdb={id}',
+      id: 'vidrift',
+      name: 'VidRift',
+      description: 'Skips intros, many subtitles',
+      movieTemplate: 'https://embed.vidrift.net/embed/movie/{id}',
       tvTemplate:
-          'https://vidsrc.xyz/embed/tv?tmdb={id}&season={season}&episode={episode}',
+          'https://embed.vidrift.net/embed/tv/{id}/{season}/{episode}',
+      // The app shows the title and is already fullscreen; casting and
+      // picture in picture don't work in a WebView.
+      params: {'hide': 'title,fullscreen,pip,cast'},
+      autoNextParams: {'autonext': '1'},
+      noAutoNextParams: {'autonext': '0'},
+      accentParam: 'brandColor',
+      resume: EmbedResume.message,
+      playsNextEpisode: true,
     ),
     EmbedServer(
-      id: 'vidsrc_cc',
-      name: 'VidSrc CC',
-      movieTemplate: 'https://vidsrc.cc/v2/embed/movie/{id}',
-      tvTemplate: 'https://vidsrc.cc/v2/embed/tv/{id}/{season}/{episode}',
+      id: 'vidy',
+      name: 'Vidy',
+      description: 'Simple player with an episode list',
+      // vidy.st redirects to www.
+      movieTemplate: 'https://www.vidy.st/movie/{id}',
+      tvTemplate: 'https://www.vidy.st/tv/{id}/{season}/{episode}',
+      params: {'autoplay': 'true'},
+      autoNextParams: {
+        'episodeSelector': 'true',
+        'autoplayNextEpisode': 'true',
+      },
+      noAutoNextParams: {'episodeSelector': 'true'},
+      accentParam: 'color',
+      resume: EmbedResume.url,
+      startParam: 'progress',
+      playsNextEpisode: true,
     ),
+    // Last, so not the default: it shows full-screen ads posing as robot checks.
     EmbedServer(
-      id: 'vidlink',
-      name: 'VidLink',
-      movieTemplate: 'https://vidlink.pro/movie/{id}',
-      tvTemplate: 'https://vidlink.pro/tv/{id}/{season}/{episode}',
-    ),
-    EmbedServer(
-      id: 'autoembed',
-      name: 'AutoEmbed',
-      movieTemplate: 'https://player.autoembed.cc/embed/movie/{id}',
+      id: 'vidzee',
+      name: 'VidZee',
+      description: 'Several servers, but intrusive ads',
+      movieTemplate: 'https://player.vidzee.wtf/embed/movie/{id}',
       tvTemplate:
-          'https://player.autoembed.cc/embed/tv/{id}/{season}/{episode}',
-    ),
-    EmbedServer(
-      id: 'embed_su',
-      name: 'Embed.su',
-      movieTemplate: 'https://embed.su/embed/movie/{id}',
-      tvTemplate: 'https://embed.su/embed/tv/{id}/{season}/{episode}',
-    ),
-    EmbedServer(
-      id: 'twoembed',
-      name: '2Embed',
-      movieTemplate: 'https://www.2embed.cc/embed/{id}',
-      tvTemplate: 'https://www.2embed.cc/embedtv/{id}&s={season}&e={episode}',
-    ),
-    EmbedServer(
-      id: 'multiembed',
-      name: 'MultiEmbed',
-      movieTemplate: 'https://multiembed.mov/?video_id={id}&tmdb=1',
-      tvTemplate:
-          'https://multiembed.mov/?video_id={id}&tmdb=1&s={season}&e={episode}',
+          'https://player.vidzee.wtf/embed/tv/{id}/{season}/{episode}',
+      accentVariables: ['--primary', '--color-primary'],
     ),
   ];
 
@@ -119,6 +178,8 @@ class EmbedServers {
       name: 'Custom',
       movieTemplate: template,
       tvTemplate: template,
+      // Unknown player: leave moving on to it.
+      playsNextEpisode: true,
     );
   }
 
@@ -128,11 +189,10 @@ class EmbedServers {
         ...builtIn,
       ];
 
-  static EmbedServer byId(String? id) {
-    final servers = all;
-    return servers.firstWhere((s) => s.id == id,
-        orElse: () => servers.first);
-  }
+  /// Falls back to the first built-in server, for example when the saved one
+  /// was removed from the app.
+  static EmbedServer byId(String? id) =>
+      all.firstWhere((s) => s.id == id, orElse: () => builtIn.first);
 
   /// The server chosen in Settings › Playback (or the first one).
   static EmbedServer get preferred =>

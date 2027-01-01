@@ -20,6 +20,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/services/hive_helper.dart';
 import 'package:flutter/foundation.dart';
+import 'package:moviedex/widgets/glass.dart' show GlassStrength;
 
 /// Which player is used when the user presses "Play".
 enum PlayerMode {
@@ -68,7 +69,11 @@ class SettingKeys {
   static const reduceMotion = 'reduceMotion';
   static const textScale = 'textScale';
   static const lockPortraitOnPhones = 'lockPortraitOnPhones';
-  static const startupTab = 'startupTab';
+  /// Start tab of the old Movies/TV/Downloads/Profile layout (read only).
+  static const legacyStartupTab = 'startupTab';
+  static const startupTab = 'startupTabV2';
+  static const glassStrength = 'glassStrength';
+  static const animeMode = 'animeMode';
   static const showUpdateDialog = 'showUpdateDialog';
   // Advanced / cache
   static const customEmbedTemplate = 'customEmbedTemplate';
@@ -104,7 +109,10 @@ class SettingKeys {
     reduceMotion,
     textScale,
     lockPortraitOnPhones,
+    legacyStartupTab,
     startupTab,
+    glassStrength,
+    animeMode,
     showUpdateDialog,
     useCustomProxy,
     proxyUrl,
@@ -298,6 +306,12 @@ class SettingsService extends ChangeNotifier {
   /// Disable non-essential animations.
   bool get reduceMotion => _get(SettingKeys.reduceMotion, false);
 
+  /// Home, Discover and Search show only anime.
+  bool get animeMode => _get(SettingKeys.animeMode, false);
+
+  Future<void> setAnimeMode(bool value) =>
+      saveSetting(SettingKeys.animeMode, value);
+
   /// Extra text scale applied on top of the system setting.
   double get textScale => _get(SettingKeys.textScale, 1.0);
 
@@ -306,8 +320,22 @@ class SettingsService extends ChangeNotifier {
       _get(SettingKeys.lockPortraitOnPhones, true);
 
   /// Tab shown when the app starts
-  /// (0 = Movies, 1 = TV, 2 = Downloads, 3 = Profile).
-  int get startupTab => _get(SettingKeys.startupTab, 0).clamp(0, 3);
+  /// (0 = Home, 1 = Library, 2 = Discover, 3 = Profile). Falls back to the
+  /// closest match of a choice made with the old tab layout.
+  int get startupTab {
+    final saved = _get<Object?>(SettingKeys.startupTab, null);
+    if (saved is int) return saved.clamp(0, 3);
+    return switch (_get<Object?>(SettingKeys.legacyStartupTab, null)) {
+      1 => 2, // TV Shows -> Discover
+      2 => 1, // Downloads -> Library
+      3 => 3, // Profile
+      _ => 0,
+    };
+  }
+
+  /// How strong the liquid glass effect is.
+  GlassStrength get glassStrength =>
+      GlassStrength.fromValue(_get<Object?>(SettingKeys.glassStrength, null));
 
   /// Use the user's proxy for streams (see ProxyService).
   bool get useCustomProxy => _get(SettingKeys.useCustomProxy, false);

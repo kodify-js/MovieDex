@@ -17,6 +17,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/models/cache_model.dart';
@@ -109,7 +110,7 @@ Future<void> main() async {
       ErrorWidget.builder = (details) => const Material(
             color: Colors.transparent,
             child: Center(
-              child: Icon(Icons.broken_image_outlined, color: Colors.white38),
+              child: Icon(AppIcons.brokenImage, color: Colors.white38),
             ),
           );
     }
@@ -132,10 +133,25 @@ class MyApp extends StatefulWidget {
   State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> {
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(WatchHistoryService.instance.syncContinueWatching());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(WatchHistoryService.instance.syncContinueWatching());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   // Add a global navigator key
@@ -155,7 +171,8 @@ class _MyAppState extends State<MyApp> {
         builder: (context, themeProvider, settings, child) => MaterialApp(
           title: 'MovieDex',
           debugShowCheckedModeBanner: false,
-          theme: themeProvider.getTheme(context),
+          theme: themeProvider.getTheme(context,
+              glass: settings.glassStrength),
           themeAnimationDuration: settings.reduceMotion
               ? Duration.zero
               : const Duration(milliseconds: 250),

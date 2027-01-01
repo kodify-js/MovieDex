@@ -19,13 +19,38 @@ class ListItem extends HiveObject {
   @HiveField(4)
   final DateTime addedAt;
 
+  @HiveField(5)
+  final int? season;
+
+  @HiveField(6)
+  final int? episode;
+
+  @HiveField(7)
+  final int? positionMs;
+
+  @HiveField(8)
+  final int? durationMs;
+
   ListItem({
     required this.contentId,
     required this.title,
     required this.poster,
     required this.type,
     required this.addedAt,
+    this.season,
+    this.episode,
+    this.positionMs,
+    this.durationMs,
   });
+
+  double? get watchedFraction {
+    final position = positionMs;
+    final duration = durationMs;
+    if (position == null || duration == null || duration <= 0) return null;
+    return (position / duration).clamp(0.0, 1.0);
+  }
+
+  bool get isFinished => (watchedFraction ?? 0) >= 0.95;
 
   Map<String, dynamic> toJson() {
     return {
@@ -37,6 +62,15 @@ class ListItem extends HiveObject {
     };
   }
 
+  Map<String, dynamic> toProgressJson() => {
+        ...toJson(),
+        'added_at': addedAt.toUtc().toIso8601String(),
+        if (season != null) 'season': season,
+        if (episode != null) 'episode': episode,
+        'position_ms': positionMs,
+        'duration_ms': durationMs,
+      };
+
   factory ListItem.fromJson(Map<String, dynamic> json) {
     return ListItem(
       contentId: json['content_id'],
@@ -44,6 +78,10 @@ class ListItem extends HiveObject {
       poster: json['poster'],
       type: json['type'],
       addedAt: DateTime.parse(json['added_at']),
+      season: json['season'] as int?,
+      episode: json['episode'] as int?,
+      positionMs: json['position_ms'] as int?,
+      durationMs: json['duration_ms'] as int?,
     );
   }
 }

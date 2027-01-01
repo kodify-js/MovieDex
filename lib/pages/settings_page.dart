@@ -15,51 +15,55 @@ import 'package:moviedex/pages/settings/downloads_settings.dart';
 import 'package:moviedex/pages/settings/playback_settings.dart';
 import 'package:moviedex/pages/settings/privacy_settings.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/widgets/ambient.dart';
+import 'package:moviedex/widgets/glass.dart';
+import 'package:moviedex/widgets/page_header.dart';
 
 /// Top-level groups of the settings screen.
 enum SettingsCategory {
   playback(
     'Playback',
     'Player, quality, subtitles',
-    Icons.play_circle_outline_rounded,
-    Icons.play_circle_rounded,
+    AppIcons.playCircle,
+    AppIcons.playCircleFill,
   ),
   downloads(
     'Downloads',
     'Location, network, storage',
-    Icons.download_outlined,
-    Icons.download_rounded,
+    AppIcons.download,
+    AppIcons.downloadFill,
   ),
   appearance(
     'Appearance',
-    'Theme, text size, layout',
-    Icons.palette_outlined,
-    Icons.palette_rounded,
+    'Theme, glass, text size',
+    AppIcons.palette,
+    AppIcons.paletteFill,
   ),
   privacy(
     'Privacy',
-    'Sync, incognito, local data',
-    Icons.shield_outlined,
-    Icons.shield_rounded,
+    'Sync, incognito, lists, history',
+    AppIcons.shield,
+    AppIcons.shieldFill,
   ),
   cache(
     'Cache',
     'Cached data and duration',
-    Icons.cached_outlined,
-    Icons.cached_rounded,
+    AppIcons.storage,
+    AppIcons.storageFill,
   ),
   advanced(
     'Advanced',
     'Proxy, updates, reset',
-    Icons.tune_outlined,
-    Icons.tune_rounded,
+    AppIcons.tune,
+    AppIcons.tune,
   ),
   about(
     'About',
     'Version, GitHub, licences',
-    Icons.info_outline_rounded,
-    Icons.info_rounded,
+    AppIcons.info,
+    AppIcons.infoFill,
   );
 
   final String label;
@@ -126,18 +130,19 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings'),
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-      ),
-      body: LayoutBuilder(
-        builder: (context, constraints) =>
-            constraints.maxWidth >= _twoPaneBreakpoint
-                ? _buildTwoPane(context)
-                : _buildSingleList(context),
+    return AmbientScaffold(
+      body: Column(
+        children: [
+          const PageHeader(title: 'Settings', back: true),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  constraints.maxWidth >= _twoPaneBreakpoint
+                      ? _buildTwoPane(context)
+                      : _buildSingleList(context),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -146,16 +151,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildSingleList(BuildContext context) {
     final padding = Responsive.pagePadding(context);
     const categories = SettingsCategory.values;
-    return ListView.builder(
-      padding: EdgeInsets.fromLTRB(padding, 8, padding, 32),
-      itemCount: categories.length,
-      itemBuilder: (context, index) {
-        final category = categories[index];
-        return MaxWidthBox(
+    final insets = EdgeInsets.fromLTRB(
+        padding, 0, padding, MediaQuery.paddingOf(context).bottom + 32);
+    Widget section(SettingsCategory category) => MaxWidthBox(
           key: _narrowKeys[category],
           maxWidth: 720,
           child: Padding(
-            padding: EdgeInsets.only(top: index == 0 ? 0 : 12),
+            padding: EdgeInsets.only(top: category.index == 0 ? 0 : 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -169,38 +171,71 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         );
-      },
+
+    // Scrolling to a section needs every section built; otherwise build them
+    // as they come into view so the page opens quickly.
+    if (widget.initialCategory != SettingsCategory.playback) {
+      return SingleChildScrollView(
+        padding: insets,
+        child: Column(children: [for (final c in categories) section(c)]),
+      );
+    }
+    return ListView.builder(
+      padding: insets,
+      itemCount: categories.length,
+      itemBuilder: (_, index) => section(categories[index]),
     );
   }
 
   /// Tablets / desktop: section list on the left, content on the right.
   Widget _buildTwoPane(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    const tileHeight = 62.0;
+    const categories = SettingsCategory.values;
+    final pad = Responsive.pagePadding(context);
     final animate = !MediaQuery.disableAnimationsOf(context);
 
     return MaxWidthBox(
       maxWidth: Responsive.maxContentWidth + 200,
+      alignment: Alignment.topLeft,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            width: 300,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 12, 24),
-              children: [
-                for (final category in SettingsCategory.values)
-                  _CategoryTile(
-                    category: category,
-                    selected: category == _selected,
-                    onTap: () => setState(() => _selected = category),
+            width: 284 + pad,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(pad, 4, 0, 24),
+              child: Glass(
+                radius: 32,
+                padding: const EdgeInsets.all(8),
+                child: SizedBox(
+                  height: tileHeight * categories.length,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: LiquidPill(
+                          index: _selected.index,
+                          count: categories.length,
+                          axis: Axis.vertical,
+                        ),
+                      ),
+                      Column(
+                        children: [
+                          for (final category in categories)
+                            Expanded(
+                              child: _CategoryTile(
+                                category: category,
+                                selected: category == _selected,
+                                onTap: () =>
+                                    setState(() => _selected = category),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
-          VerticalDivider(
-            width: 1,
-            thickness: 1,
-            color: scheme.outlineVariant.withValues(alpha: 0.3),
           ),
           Expanded(
             child: AnimatedSwitcher(
@@ -224,7 +259,8 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               child: ListView(
                 key: ValueKey(_selected),
-                padding: const EdgeInsets.fromLTRB(32, 8, 32, 32),
+                padding: EdgeInsets.fromLTRB(
+                    pad, 0, pad, MediaQuery.paddingOf(context).bottom + 32),
                 children: [
                   MaxWidthBox(
                     maxWidth: 760,
@@ -263,33 +299,48 @@ class _CategoryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: ListTile(
-        selected: selected,
-        shape: const StadiumBorder(),
-        selectedTileColor: scheme.primary.withValues(alpha: 0.16),
-        selectedColor: scheme.primary,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-        leading: Icon(selected ? category.selectedIcon : category.icon,
-            color: selected ? scheme.primary : null),
-        title: Text(
-          category.label,
-          style: TextStyle(
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? scheme.primary : null,
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(31),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Row(
+            children: [
+              Icon(selected ? category.selectedIcon : category.icon,
+                  color: Colors.white, size: 22),
+              const SizedBox(width: 16),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        category.label,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        category.description,
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        subtitle: Text(
-          category.description,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        onTap: onTap,
       ),
     );
   }

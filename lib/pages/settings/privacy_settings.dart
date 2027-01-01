@@ -3,10 +3,13 @@
 // Part of MovieDex - MIT Licensed
 
 import 'package:flutter/material.dart';
+import 'package:moviedex/pages/settings/manage_titles_page.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/appwrite_service.dart';
 import 'package:moviedex/services/cache_service.dart';
+import 'package:moviedex/services/media_library.dart';
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/utils/orientation.dart';
@@ -36,7 +39,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.person_off_rounded),
+        icon: const Icon(AppIcons.incognito),
         title: const Text('Incognito mode'),
         content: const Text('While in incognito mode:\n'
             '• Watch history won\'t be saved\n'
@@ -60,7 +63,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
       context,
       title: 'Clear all local data?',
       message: 'This permanently deletes from this device:\n'
-          '• Watch history and continue watching\n'
+          '• Watch history, continue watching and recent files\n'
           '• Preferences and saved settings\n'
           '• Cached data\n\n'
           'Downloads and your online account are not affected. '
@@ -74,12 +77,13 @@ class _PrivacySettingsState extends State<PrivacySettings> {
     try {
       await WatchHistoryService.instance.clearHistory();
       await WatchHistoryService.instance.clearContinueWatching();
+      await MediaLibrary.instance.clear();
       await CacheService.instance.clear();
       await _settings.clearAllSettings();
       // Theme state lives in memory too; restore its defaults.
       themeProvider
         ..setAmoledMode(false)
-        ..setAccentColor(Colors.blue)
+        ..setAccentColor(ThemeProvider.defaultAccent)
         ..setFontFamily('Inter');
       await applyOrientationPolicy();
       if (!mounted) return;
@@ -102,7 +106,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
           title: 'Privacy & data',
           children: [
             SettingsSwitchTile(
-              icon: Icons.sync_rounded,
+              icon: AppIcons.sync,
               title: 'Sync data',
               subtitle: incognito
                   ? 'Sync is disabled in incognito mode'
@@ -115,7 +119,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
                   : null,
             ),
             SettingsSwitchTile(
-              icon: Icons.person_off_outlined,
+              icon: AppIcons.incognito,
               title: 'Incognito mode',
               subtitle: 'Browse without saving history or preferences',
               value: incognito,
@@ -124,8 +128,21 @@ class _PrivacySettingsState extends State<PrivacySettings> {
                 if (v && mounted) _showIncognitoInfo();
               },
             ),
+            for (final list in SavedTitles.values)
+              SettingsTile(
+                icon: list.icon,
+                title: list.title,
+                subtitle: 'Remove titles or clear all',
+                trailing: const Icon(AppIcons.chevronRight, size: 18),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ManageTitlesPage(list: list),
+                  ),
+                ),
+              ),
             SettingsTile(
-              icon: Icons.delete_forever_outlined,
+              icon: AppIcons.delete,
               title: 'Clear all local data',
               subtitle: 'History, preferences and cache on this device',
               destructive: true,

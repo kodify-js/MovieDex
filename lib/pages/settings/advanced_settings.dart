@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/proxy_service.dart';
 import 'package:moviedex/services/settings_service.dart';
@@ -203,7 +204,7 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
     await _settings.resetToDefaults();
     themeProvider
       ..setAmoledMode(false)
-      ..setAccentColor(Colors.blue)
+      ..setAccentColor(ThemeProvider.defaultAccent)
       ..setFontFamily('Inter');
     await applyOrientationPolicy();
     if (!mounted) return;
@@ -224,7 +225,7 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
               title: 'Network',
               children: [
                 SettingsSwitchTile(
-                  icon: Icons.vpn_lock_outlined,
+                  icon: AppIcons.lock,
                   title: 'Use custom proxy',
                   subtitle: 'Route streams through your own proxy',
                   value: s.useCustomProxy,
@@ -253,7 +254,7 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
                               )
                             : IconButton(
                                 tooltip: 'Validate and save',
-                                icon: const Icon(Icons.check_circle_outline),
+                                icon: const Icon(AppIcons.checkCircle),
                                 onPressed: () => _validateAndSaveProxy(
                                     _proxyController.text),
                               ),
@@ -267,14 +268,14 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
               title: 'Updates',
               children: [
                 SettingsSwitchTile(
-                  icon: Icons.notifications_active_outlined,
+                  icon: AppIcons.bell,
                   title: 'Show update dialog',
                   subtitle: 'Tell me when a new version is available',
                   value: s.showUpdateDialog,
                   onChanged: s.setShowUpdateDialog,
                 ),
                 SettingsTile(
-                  icon: Icons.system_update_outlined,
+                  icon: AppIcons.update,
                   title: 'Check for updates',
                   trailing: _checkingForUpdates
                       ? const SizedBox(
@@ -282,12 +283,12 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
                           height: 20,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.chevron_right_rounded),
+                      : const Icon(AppIcons.chevronRight),
                   onTap: _checkingForUpdates ? null : _checkForUpdates,
                 ),
                 if (_latestVersion != null)
                   SettingsTile(
-                    icon: Icons.new_releases_outlined,
+                    icon: AppIcons.clean,
                     title: 'What\'s new',
                     subtitle: 'Release notes for $_latestVersion',
                     onTap: () => _showReleaseDialog(updateAvailable: false),
@@ -298,7 +299,7 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
               title: 'Reset',
               children: [
                 SettingsTile(
-                  icon: Icons.settings_backup_restore_rounded,
+                  icon: AppIcons.reset,
                   title: 'Reset all settings to defaults',
                   subtitle: 'Keeps watch history, lists and downloads',
                   destructive: true,

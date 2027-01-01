@@ -1,11 +1,19 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:moviedex/api/class/content_class.dart';
+import 'package:moviedex/api/models/list_item_model.dart';
 import 'package:moviedex/components/cached_poster.dart';
 import 'package:moviedex/pages/info_page.dart';
-import 'package:moviedex/pages/watch_page.dart';
+import 'package:moviedex/services/hive_helper.dart';
+import 'package:moviedex/services/list_service.dart';
+import 'package:moviedex/services/playback_launcher.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/utils/utils.dart';
+import 'package:moviedex/widgets/glass.dart';
 import 'package:moviedex/widgets/motion.dart';
 
 /// Kept for backwards compatibility; prefer [DragScrollBehavior].
@@ -13,17 +21,22 @@ class CarouselScrollBehavior extends DragScrollBehavior {
   const CarouselScrollBehavior();
 }
 
-/// Full-bleed hero carousel for the browse pages.
+/// Featured titles for the browse pages.
 ///
-/// Height comes from [Responsive.heroHeight] (aspect-ratio based, clamped
-/// for short/landscape windows). Text and buttons parallax/fade with the page
-/// offset, page dots show the position and, on wide/pointer screens, arrow
-/// buttons appear on hover. Auto-advances every 8s unless reduce motion is on
-/// or the user is interacting.
+/// With [fullBleed] the artwork runs edge to edge behind the status bar and
+/// fades into the page. Arrow buttons appear on hover. Auto-advances every 8s
+/// unless reduce motion is on or the user is interacting.
 class Carousel extends StatefulWidget {
-  const Carousel({super.key, required this.data});
+  const Carousel({
+    super.key,
+    required this.data,
+    required this.height,
+    this.fullBleed = false,
+  });
 
   final List<Contentclass> data;
+  final double height;
+  final bool fullBleed;
 
   @override
   State<Carousel> createState() => _CarouselState();
@@ -76,13 +89,20 @@ class _CarouselState extends State<Carousel> {
 
   @override
   Widget build(BuildContext context) {
-    final height = Responsive.heroHeight(context);
+    if (widget.data.isEmpty) return const SizedBox.shrink();
+    final height = widget.height;
+    final pad = Responsive.pagePadding(context);
     final showArrows = widget.data.length > 1 &&
         Responsive.isTabletOrLarger(context) &&
         (Responsive.hasPointer || Responsive.isDesktop(context));
 
-    return SizedBox(
+    return Container(
       height: height,
+      margin: EdgeInsets.symmetric(horizontal: widget.fullBleed ? 0 : pad),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.fullBleed ? 0 : 14),
+      ),
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovering = true),
         onExit: (_) => setState(() => _hovering = false),
@@ -100,12 +120,15 @@ class _CarouselState extends State<Carousel> {
                   child: PageView.builder(
                     controller: _controller,
                     itemCount: widget.data.length,
-                    onPageChanged: (i) => setState(() => _page = i),
+                    onPageChanged: (i) {
+                      setState(() => _page = i);
+                    },
                     itemBuilder: (context, index) => _CarouselItem(
                       content: widget.data[index],
                       index: index,
                       controller: _controller,
                       height: height,
+                      centered: widget.fullBleed,
                     ),
                   ),
                 ),
@@ -113,8 +136,9 @@ class _CarouselState extends State<Carousel> {
             ),
             if (widget.data.length > 1)
               Positioned(
-                right: Responsive.pagePadding(context),
-                bottom: 14,
+                left: widget.fullBleed ? 0 : null,
+                right: widget.fullBleed ? 0 : 20,
+                bottom: widget.fullBleed ? 6 : 18,
                 child: _Dots(count: widget.data.length, current: _page),
               ),
             if (showArrows) ...[
@@ -131,8 +155,8 @@ class _CarouselState extends State<Carousel> {
     final visible =
         _hovering && (left ? _page > 0 : _page < widget.data.length - 1);
     return Positioned(
-      left: left ? 8 : null,
-      right: left ? null : 8,
+      left: left ? 16 : null,
+      right: left ? null : 16,
       top: 0,
       bottom: 0,
       child: Center(
@@ -141,16 +165,13 @@ class _CarouselState extends State<Carousel> {
           child: AnimatedOpacity(
             opacity: visible ? 1 : 0,
             duration: Motion.of(context, Motion.short),
-            child: IconButton.filledTonal(
+            child: GlassIconButton(
               tooltip: left ? 'Previous' : 'Next',
-              iconSize: 28,
               onPressed: () {
                 _restartTimer();
                 _goTo(_page + (left ? -1 : 1));
               },
-              icon: Icon(left
-                  ? Icons.chevron_left_rounded
-                  : Icons.chevron_right_rounded),
+              icon: left ? AppIcons.chevronLeft : AppIcons.chevronRight,
             ),
           ),
         ),
@@ -164,28 +185,34 @@ class _CarouselItem extends StatelessWidget {
   final int index;
   final PageController controller;
   final double height;
+  final bool centered;
 
   const _CarouselItem({
     required this.content,
     required this.index,
     required this.controller,
     required this.height,
+    required this.centered,
   });
 
   @override
   Widget build(BuildContext context) {
-    final surface = Theme.of(context).colorScheme.surface;
+    final page = Theme.of(context).colorScheme.surface;
     final width = MediaQuery.sizeOf(context).width;
-    final pad = Responsive.pagePadding(context);
+    final pad =
+        Responsive.value(context, compact: 16.0, medium: 28.0, large: 40.0);
     final compact = Responsive.isCompact(context);
     final short = height < 340;
 
     final info = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment:
+          centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         _buildTitle(context, width, compact),
-        SizedBox(height: short ? 12 : (compact ? 18 : 28)),
+        SizedBox(height: short ? 8 : 12),
+        _buildMeta(),
+        SizedBox(height: short ? 12 : 16),
         _buildButtons(context, compact),
       ],
     );
@@ -197,35 +224,34 @@ class _CarouselItem extends StatelessWidget {
           imageUrl: content.backdrop,
           fit: BoxFit.cover,
           alignment: Alignment.topCenter,
-          decodeWidth: width,
+          // Wide artwork cropped into a tall frame needs its full size.
+          decodeWidth: centered ? height * 16 / 9 : width,
         ),
-        // Bottom-up fade into the page background.
+        // Ends in the page colour, so the artwork runs into the page.
         DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
-              stops: const [0.0, 0.3, 0.7, 1.0],
+              stops: const [0.0, 0.32, 0.62, 0.8, 1.0],
               colors: [
-                surface,
-                surface.withValues(alpha: 0.85),
-                surface.withValues(alpha: 0.25),
-                Colors.transparent,
+                page.withValues(alpha: centered ? 1 : 0.92),
+                page.withValues(alpha: 0.72),
+                page.withValues(alpha: 0.04),
+                page.withValues(alpha: 0),
+                page.withValues(alpha: centered ? 0.55 : 0),
               ],
             ),
           ),
         ),
-        // Side scrim so text stays readable on wide screens.
         if (!compact)
           DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
                 stops: const [0.0, 0.55],
                 colors: [
-                  surface.withValues(alpha: 0.7),
-                  Colors.transparent,
+                  page.withValues(alpha: 0.6),
+                  page.withValues(alpha: 0),
                 ],
               ),
             ),
@@ -233,12 +259,13 @@ class _CarouselItem extends StatelessWidget {
         Positioned(
           left: pad,
           right: pad,
-          bottom: short ? 24 : (compact ? 32 : 48),
+          bottom: centered ? 26 : (short ? 20 : (compact ? 32 : 40)),
           child: Align(
-            alignment: Alignment.bottomLeft,
+            alignment:
+                centered ? Alignment.bottomCenter : Alignment.bottomLeft,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: compact ? double.infinity : 560,
+                maxWidth: compact ? 440 : 560,
               ),
               child: _Parallax(
                 controller: controller,
@@ -253,20 +280,18 @@ class _CarouselItem extends StatelessWidget {
   }
 
   Widget _buildTitle(BuildContext context, double width, bool compact) {
-    final titleSize = Responsive.value(context,
-        compact: 26.0, medium: 32.0, expanded: 38.0, large: 44.0);
     final fallback = Text(
       content.title,
       maxLines: 2,
+      textAlign: centered ? TextAlign.center : TextAlign.start,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
         color: Colors.white,
-        fontSize: titleSize,
-        fontWeight: FontWeight.bold,
-        height: 1.15,
-        shadows: [
-          Shadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 4),
-        ],
+        fontSize: Responsive.value(context,
+            compact: 30.0, medium: 34.0, expanded: 40.0, large: 46.0),
+        fontWeight: FontWeight.w700,
+        height: 1.08,
+        letterSpacing: -0.8,
       ),
     );
     final logo = content.logoPath;
@@ -274,53 +299,73 @@ class _CarouselItem extends StatelessWidget {
 
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: compact ? width * 0.6 : 360,
-        maxHeight: (height * 0.28).clamp(48.0, 140.0),
+        maxWidth: compact ? width * 0.66 : 360,
+        maxHeight: (height * 0.24).clamp(44.0, 120.0),
       ),
-      child: Image.network(
-        logo,
+      child: CachedNetworkImage(
+        imageUrl: logo,
         fit: BoxFit.contain,
-        alignment: Alignment.bottomLeft,
-        errorBuilder: (_, __, ___) => fallback,
+        alignment: centered ? Alignment.bottomCenter : Alignment.bottomLeft,
+        fadeInDuration: Motion.of(context, Motion.medium),
+        errorWidget: (_, __, ___) => fallback,
       ),
+    );
+  }
+
+  Widget _buildMeta() {
+    final date = content.releaseDate ?? '';
+    final rating = content.rating ?? 0;
+    return Text(
+      [
+        if (date.length >= 4) date.substring(0, 4),
+        content.type == ContentType.tv.value ? 'Series' : 'Movie',
+        if (rating > 0) '★ ${rating.toStringAsFixed(1)}',
+      ].join('   '),
+      maxLines: 1,
+      style: const TextStyle(color: Color(0xFFD0D0D6), fontSize: 13),
     );
   }
 
   Widget _buildButtons(BuildContext context, bool compact) {
-    final watch = _ActionButton(
-      onPressed: () => _navigateToWatch(context),
-      icon: Icons.play_arrow_rounded,
-      label: 'Watch Now',
-      isPrimary: true,
-      large: !compact,
+    // A series needs a season and episode first, so it opens its page.
+    final series = content.type == ContentType.tv.value;
+    final main = GlassButton(
+      onPressed: () =>
+          series ? _navigateToInfo(context) : _navigateToWatch(context),
+      icon: series ? AppIcons.queue : AppIcons.play,
+      label: series ? 'Episodes' : 'Play',
+      primary: true,
+      expand: compact,
     );
-    final info = _ActionButton(
+    final list = _MyListButton(content: content, expand: compact);
+    final info = GlassButton(
       onPressed: () => _navigateToInfo(context),
-      icon: Icons.info_outline_rounded,
-      label: 'More Info',
-      isPrimary: false,
-      large: !compact,
+      icon: AppIcons.info,
+      label: 'Details',
+      expand: compact,
     );
     if (compact) {
-      // Two equal buttons that always fit (down to 320dp / large text).
       return Row(
         children: [
-          Expanded(child: watch),
-          const SizedBox(width: 12),
-          Expanded(child: info),
+          Expanded(child: main),
+          const SizedBox(width: 10),
+          Expanded(child: series ? list : info),
+          if (!series) ...[
+            const SizedBox(width: 10),
+            _MyListButton(content: content, iconOnly: true),
+          ],
         ],
       );
     }
-    return Wrap(spacing: 16, runSpacing: 12, children: [watch, info]);
+    return Wrap(
+      spacing: 12,
+      runSpacing: 10,
+      children: [main, if (!series) info, list],
+    );
   }
 
   void _navigateToWatch(BuildContext context) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => WatchPage(data: content, title: content.title),
-      ),
-    );
+    PlaybackLauncher.play(context, data: content);
   }
 
   void _navigateToInfo(BuildContext context) {
@@ -334,6 +379,61 @@ class _CarouselItem extends StatelessWidget {
           posterUrl: content.poster,
         ),
       ),
+    );
+  }
+}
+
+/// Adds the title to My List, or takes it out.
+class _MyListButton extends StatelessWidget {
+  final Contentclass content;
+  final bool expand;
+  final bool iconOnly;
+  const _MyListButton(
+      {required this.content, this.expand = false, this.iconOnly = false});
+
+  Future<void> _toggle(BuildContext context, bool saved) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      saved
+          ? await ListService.instance.removeFromList(content.id)
+          : await ListService.instance.addToList(content);
+    } catch (e) {
+      messenger.showSnackBar(
+          SnackBar(content: Text('Could not update My List: $e')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        HiveHelper.boxIfOpen<ListItem>(ListService.boxName)?.listenable(),
+      ]),
+      builder: (context, _) {
+        final saved = ListService.instance.isInList(content.id);
+        final icon = saved ? AppIcons.check : AppIcons.add;
+        final tip = saved ? 'Remove from My List' : 'Add to My List';
+        if (!iconOnly) {
+          return GlassButton(
+            icon: icon,
+            label: 'My List',
+            expand: expand,
+            onPressed: () => _toggle(context, saved),
+          );
+        }
+        return IconButton.filled(
+          tooltip: tip,
+          onPressed: () => _toggle(context, saved),
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(48),
+            backgroundColor: const Color(0x2EFFFFFF),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+          ),
+          icon: Icon(icon, size: 20),
+        );
+      },
     );
   }
 }
@@ -382,91 +482,22 @@ class _Dots extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Too many dots look noisy on phones; show a compact counter instead.
-    if (count > 12 && Responsive.isCompact(context)) {
-      return Text(
-        '${current + 1} / $count',
-        style: const TextStyle(color: Colors.white70, fontSize: 12),
-      );
-    }
-    final primary = Theme.of(context).colorScheme.primary;
     return Row(
       mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
         for (var i = 0; i < count; i++)
           AnimatedContainer(
             duration: Motion.of(context, Motion.medium),
-            curve: Motion.emphasized,
             margin: const EdgeInsets.symmetric(horizontal: 3),
-            width: i == current ? 18 : 6,
-            height: 6,
+            width: 5,
+            height: 5,
             decoration: BoxDecoration(
-              color:
-                  i == current ? primary : Colors.white.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(3),
+              shape: BoxShape.circle,
+              color: Colors.white.withValues(alpha: i == current ? 1 : 0.3),
             ),
           ),
       ],
-    );
-  }
-}
-
-class _ActionButton extends StatelessWidget {
-  final VoidCallback onPressed;
-  final IconData icon;
-  final String label;
-  final bool isPrimary;
-  final bool large;
-
-  const _ActionButton({
-    required this.onPressed,
-    required this.icon,
-    required this.label,
-    required this.isPrimary,
-    required this.large,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      onPressed: onPressed,
-      style: ButtonStyle(
-        backgroundColor: WidgetStateProperty.all(
-          isPrimary
-              ? Theme.of(context).colorScheme.primary
-              : Colors.black.withValues(alpha: 0.7),
-        ),
-        overlayColor:
-            WidgetStateProperty.all(Colors.white.withValues(alpha: 0.12)),
-        padding: WidgetStateProperty.all(
-          EdgeInsets.symmetric(
-            horizontal: large ? 24 : 12,
-            vertical: large ? 16 : 12,
-          ),
-        ),
-        shape: WidgetStateProperty.all(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        ),
-      ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: large ? 28 : 22, color: Colors.white),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              maxLines: 1,
-              style: const TextStyle(
-                fontSize: 16,
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

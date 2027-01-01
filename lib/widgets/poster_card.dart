@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/components/cached_poster.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/widgets/motion.dart';
 
 /// Interactive poster: scales up + lifts on hover/focus (desktop), scales
@@ -7,13 +8,16 @@ import 'package:moviedex/widgets/motion.dart';
 class PosterCard extends StatefulWidget {
   final String imageUrl;
   final VoidCallback? onTap;
-  final VoidCallback? onLongPress;
+
+  /// Shows a "more" button in the corner; a long press does the same.
+  final VoidCallback? onMore;
   final Object? heroTag;
   final String? title;
   final String? subtitle;
   final Widget? badge;
   final double radius;
   final String? semanticLabel;
+  final double? watchProgress;
 
   /// Approximate rendered width; used to decode a smaller image.
   final double? width;
@@ -22,14 +26,15 @@ class PosterCard extends StatefulWidget {
     super.key,
     required this.imageUrl,
     this.onTap,
-    this.onLongPress,
+    this.onMore,
     this.heroTag,
     this.title,
     this.subtitle,
     this.badge,
-    this.radius = 12,
+    this.radius = 10,
     this.semanticLabel,
     this.width,
+    this.watchProgress,
   });
 
   @override
@@ -49,7 +54,7 @@ class _PosterCardState extends State<PosterCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final lifted = _hovered || _focused;
-    final scale = _pressed ? 0.96 : (lifted ? 1.05 : 1.0);
+    final scale = _pressed ? 0.97 : (lifted ? 1.03 : 1.0);
     final radius = BorderRadius.circular(widget.radius);
 
     return Semantics(
@@ -58,7 +63,7 @@ class _PosterCardState extends State<PosterCard> {
       child: AnimatedScale(
         scale: scale,
         duration: Motion.of(context, Motion.medium),
-        curve: Motion.emphasized,
+        curve: Curves.easeOut,
         child: AnimatedContainer(
           duration: Motion.of(context, Motion.medium),
           curve: Motion.emphasized,
@@ -70,11 +75,12 @@ class _PosterCardState extends State<PosterCard> {
               strokeAlign: BorderSide.strokeAlignOutside,
             ),
             boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: lifted ? 0.55 : 0.25),
-                blurRadius: lifted ? 18 : 6,
-                offset: Offset(0, lifted ? 8 : 3),
-              ),
+              if (lifted)
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 16,
+                  offset: const Offset(0, 8),
+                ),
             ],
           ),
           child: ClipRRect(
@@ -92,6 +98,19 @@ class _PosterCardState extends State<PosterCard> {
                 if (widget.title != null) _buildTitle(),
                 if (widget.badge != null)
                   Positioned(top: 8, left: 8, child: widget.badge!),
+                if (widget.watchProgress case final progress?)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 4,
+                      color: Colors.redAccent,
+                      backgroundColor: Colors.black54,
+                      semanticsLabel: 'Watched',
+                    ),
+                  ),
                 Positioned.fill(
                   child: Material(
                     type: MaterialType.transparency,
@@ -100,13 +119,37 @@ class _PosterCardState extends State<PosterCard> {
                       splashColor: Colors.white.withValues(alpha: 0.1),
                       highlightColor: Colors.white.withValues(alpha: 0.05),
                       onTap: widget.onTap,
-                      onLongPress: widget.onLongPress,
+                      onLongPress: widget.onMore,
                       onHover: (v) => _set(() => _hovered = v),
                       onFocusChange: (v) => _set(() => _focused = v),
                       onHighlightChanged: (v) => _set(() => _pressed = v),
                     ),
                   ),
                 ),
+                if (widget.onMore != null)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: IconButton(
+                        tooltip: 'More options',
+                        onPressed: widget.onMore,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                            width: 42, height: 42),
+                        icon: const DecoratedBox(
+                          decoration: BoxDecoration(
+                              color: Color(0x99000000), shape: BoxShape.circle),
+                          child: Padding(
+                            padding: EdgeInsets.all(5),
+                            child: Icon(AppIcons.more,
+                                size: 16, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -165,29 +208,29 @@ class _PosterCardState extends State<PosterCard> {
   }
 }
 
-/// Small frosted "#1" style badge for ranked rows.
-class RankBadge extends StatelessWidget {
+/// Large chart position drawn beside a poster.
+class RankNumber extends StatelessWidget {
   final int rank;
-  const RankBadge({super.key, required this.rank});
+  final double height;
+  const RankNumber({super.key, required this.rank, required this.height});
+
+  /// Space the number needs to the left of its poster.
+  static double widthFor(int rank, double height) =>
+      height * (rank < 10 ? 0.24 : 0.46);
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.5),
-          width: 1.5,
-        ),
-        borderRadius: BorderRadius.circular(8),
-        color: Colors.black.withValues(alpha: 0.55),
-      ),
+    return ExcludeSemantics(
       child: Text(
-        '#$rank',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 15,
-          fontWeight: FontWeight.bold,
+        '$rank',
+        textScaler: TextScaler.noScaling,
+        style: TextStyle(
+          fontFamily: 'Inter',
+          color: const Color(0xFF55555E),
+          fontSize: height * 0.56,
+          height: 0.8,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -height * 0.05,
         ),
       ),
     );

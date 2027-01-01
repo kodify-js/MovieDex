@@ -14,11 +14,15 @@ import 'package:flutter/services.dart';
 import 'package:moviedex/api/api.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
+import 'package:moviedex/api/embed/embed_bridge.dart';
 import 'package:moviedex/api/embed/embed_servers.dart';
+import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/content_store.dart';
 import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/utils/orientation.dart';
 import 'package:moviedex/utils/utils.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -53,6 +57,8 @@ class EmbedPlayerPage extends StatefulWidget {
     EmbedServer? server,
     int? season,
     int? episode,
+    Color? accent,
+    Duration? startAt,
   }) {
     final s = server ?? EmbedServers.preferred;
     final isTv = data.type == ContentType.tv.value;
@@ -61,8 +67,17 @@ class EmbedPlayerPage extends StatefulWidget {
       type: data.type,
       season: isTv ? (season ?? 1) : null,
       episode: isTv ? (episode ?? 1) : null,
+      accent: accent == null ? null : _hex(accent),
+      startAt: startAt,
+      autoNext: SettingsService.instance.isAutoPlayNext,
     );
   }
+
+  /// [color] as RRGGBB.
+  static String _hex(Color color) => (color.toARGB32() & 0xFFFFFF)
+      .toRadixString(16)
+      .padLeft(6, '0')
+      .toUpperCase();
 
   /// Opens [url] in the external browser. Returns false when it failed.
   static Future<bool> openExternally(String url) async {
@@ -119,6 +134,20 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   List<Episode>? _episodes;
   ContentStore? _storage;
 
+  late final Color _accent;
+
+  /// Counts page loads; events from an earlier one are ignored.
+  int _loadId = 0;
+
+  /// Where the page being loaded should start.
+  Duration? _startAt;
+
+  /// Last known position in the current movie or episode.
+  Duration? _position;
+  Duration? _duration;
+  Duration? _savedPosition;
+  bool _historyRecorded = false;
+
   int _progress = 0;
   bool _loading = true;
   String? _error;
@@ -151,6 +180,8 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     _server = widget.serverId != null
         ? EmbedServers.byId(widget.serverId)
         : EmbedServers.preferred;
+    _accent = context.read<ThemeProvider>().accentColor;
+    _startAt = _resumePoint();
     _currentUrl = _buildUrl();
 
     if (!EmbedPlayerPage.isSupported) return;
@@ -169,6 +200,7 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
+    unawaited(_saveProgress(flush: true));
     if (EmbedPlayerPage.isSupported) {
       WakelockPlus.disable().catchError((_) {});
       // Stop any audio still playing in the page.
@@ -186,6 +218,8 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && EmbedPlayerPage.isSupported) {
       _enterFullScreen();
+    } else if (state == AppLifecycleState.paused) {
+      unawaited(_saveProgress(flush: true));
     }
   }
 
@@ -226,6 +260,8 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
       ..setUserAgent(_userAgent)
+      ..addJavaScriptChannel(EmbedBridge.channel,
+          onMessageReceived: (message) => _onPlayerMessage(message.message))
       ..setNavigationDelegate(NavigationDelegate(
         onNavigationRequest: _onNavigationRequest,
         onPageStarted: (_) {
@@ -241,6 +277,15 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
         },
         onPageFinished: (_) {
           _initialLoadFinished = true;
+          _controller
+              ?.runJavaScript(EmbedBridge.script(
+                _server,
+                load: _loadId,
+                // Once it has played, the player may have moved on by itself.
+                startAt: _position == null ? _startAt : null,
+                accent: EmbedPlayerPage._hex(_accent),
+              ))
+              .catchError((Object _) {});
           if (SettingsService.instance.embedBlockPopups) {
             _controller
                 ?.runJavaScript(_popupBlockerJs)
@@ -326,11 +371,152 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   }
 
   // ---------------------------------------------------------------------------
+  // Playback progress
+  // ---------------------------------------------------------------------------
+
+  /// Where to start: the position reached on this page (when changing server
+  /// or reloading), or the one saved in Continue Watching.
+  Duration? _resumePoint() {
+    final position = _position;
+    final duration = _duration;
+    if (position != null) {
+      final finished = duration != null && position >= duration * 0.95;
+      return finished ? null : position;
+    }
+    if (!SettingsService.instance.resumePlayback) return null;
+    return WatchHistoryService.instance
+        .resumePosition(widget.data, season: _season, episode: _episode);
+  }
+
+  void _onPlayerMessage(String raw) {
+    final event = EmbedEvent.parse(raw);
+    if (!mounted || event == null || event.load != _loadId) return;
+    if (event.tmdbId != null && event.tmdbId != widget.data.id) return;
+
+    if (event.kind == EmbedEventKind.failed) {
+      _offerNextServer();
+      return;
+    }
+    if (_isTv && event.season != null && event.episode != null) {
+      if (event.season != _season || event.episode != _episode) {
+        if (!event.tracksEpisode) return;
+        _followEpisode(event.season!, event.episode!);
+      }
+    }
+
+    // Players start at zero before they jump to the resume point.
+    final position = event.position;
+    if (position != null && position >= const Duration(seconds: 5)) {
+      _position = position;
+      _duration = event.duration ?? _duration;
+      if (position >= const Duration(seconds: 30)) {
+        unawaited(_recordWatchHistory());
+      }
+    }
+    final ended = event.kind == EmbedEventKind.ended;
+    unawaited(_saveProgress(
+        flush: ended || event.kind == EmbedEventKind.paused));
+
+    if (ended &&
+        !_server.playsNextEpisode &&
+        SettingsService.instance.isAutoPlayNext &&
+        (_episodes?.isNotEmpty ?? false) &&
+        _hasNext) {
+      unawaited(_nextEpisode());
+    }
+  }
+
+  /// Catches up with an episode picked inside the player, without reloading.
+  void _followEpisode(int season, int episode) {
+    final seasonChanged = season != _season;
+    unawaited(_saveProgress(flush: true));
+    setState(() {
+      _season = season;
+      _episode = episode;
+      _resetProgress();
+      _startAt = null;
+      _currentUrl = _buildUrl();
+      if (seasonChanged) _episodes = null;
+    });
+    unawaited(_saveEpisodeProgress());
+    if (seasonChanged) unawaited(_loadEpisodes());
+  }
+
+  void _resetProgress() {
+    _position = null;
+    _duration = null;
+    _savedPosition = null;
+  }
+
+  Future<void> _saveProgress({bool flush = false}) async {
+    final position = _position;
+    final duration = _duration;
+    if (position == null || duration == null || duration <= Duration.zero) {
+      return;
+    }
+    final saved = _savedPosition;
+    if (position == saved) {
+      if (flush) WatchHistoryService.instance.flushPendingProgressSync();
+      return;
+    }
+    if (!flush &&
+        saved != null &&
+        (position - saved).abs() < const Duration(seconds: 5)) {
+      return;
+    }
+    _savedPosition = position;
+    try {
+      await WatchHistoryService.instance.savePlaybackProgress(
+        widget.data,
+        season: _season,
+        episode: _episode,
+        position: position,
+        duration: duration,
+        syncNow: flush,
+      );
+    } catch (e) {
+      debugPrint('EmbedPlayer: could not save position: $e');
+    }
+  }
+
+  Future<void> _recordWatchHistory() async {
+    if (_historyRecorded || SettingsService.instance.isIncognito) return;
+    _historyRecorded = true;
+    try {
+      await WatchHistoryService.instance.addToHistory(widget.data);
+    } catch (e) {
+      _historyRecorded = false;
+      debugPrint('EmbedPlayer: could not save watch history: $e');
+    }
+  }
+
+  /// The player keeps its own message on screen, so its server menu stays
+  /// usable.
+  void _offerNextServer() {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(
+      content: Text('${_server.name} can\'t play this title'),
+      behavior: SnackBarBehavior.floating,
+      action: SnackBarAction(
+        label: 'Try next server',
+        onPressed: () {
+          if (mounted) _tryNextServer();
+        },
+      ),
+    ));
+  }
+
+  // ---------------------------------------------------------------------------
   // Navigation / loading
   // ---------------------------------------------------------------------------
 
   String _buildUrl() => EmbedPlayerPage.buildUrl(widget.data,
-      server: _server, season: _season, episode: _episode);
+      server: _server,
+      season: _season,
+      episode: _episode,
+      accent: _accent,
+      startAt: _startAt);
 
   void _resetAllowedHosts() {
     _allowedHosts.clear();
@@ -343,6 +529,9 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
   }
 
   void _load({bool initial = false}) {
+    _startAt = _resumePoint();
+    _currentUrl = _buildUrl();
+    _loadId++;
     _resetAllowedHosts();
     _loading = true;
     _progress = 0;
@@ -416,7 +605,6 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
     if (!mounted) return;
     setState(() {
       _server = server;
-      _currentUrl = _buildUrl();
     });
     _load();
   }
@@ -460,10 +648,11 @@ class _EmbedPlayerPageState extends State<EmbedPlayerPage>
 
   Future<void> _goToEpisode(int season, int episode) async {
     final seasonChanged = season != _season;
+    unawaited(_saveProgress(flush: true));
     setState(() {
       _season = season;
       _episode = episode;
-      _currentUrl = _buildUrl();
+      _resetProgress();
       if (seasonChanged) _episodes = null;
     });
     _load();

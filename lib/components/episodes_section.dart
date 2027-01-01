@@ -4,8 +4,10 @@ import 'package:moviedex/api/api.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/components/episodes_list.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/responsive.dart';
 import 'package:moviedex/widgets/motion.dart';
+import 'package:moviedex/widgets/season_picker.dart';
 import 'package:moviedex/widgets/skeletons.dart';
 
 /// Season picker + episode list on the info page. Uses two columns when
@@ -72,7 +74,6 @@ class _EpisodesSectionState extends State<EpisodesSection> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -86,40 +87,18 @@ class _EpisodesSectionState extends State<EpisodesSection> {
               'Episodes',
               style: TextStyle(
                 fontSize: Responsive.sectionTitleSize(context),
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.4,
               ),
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.secondary,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: DropdownButton<int>(
-                value: selectedSeason,
-                dropdownColor: theme.colorScheme.secondary,
-                borderRadius: BorderRadius.circular(8),
-                icon: Icon(Icons.arrow_drop_down,
-                    color: theme.colorScheme.onSecondary),
-                underline: const SizedBox(),
-                style: TextStyle(
-                    fontSize: 16,
-                    color: theme.colorScheme.onSecondary,
-                    fontWeight: FontWeight.bold),
-                items: List.generate(
-                  _seasonCount,
-                  (index) => DropdownMenuItem(
-                    value: index + 1,
-                    child: Text('Season ${index + 1}'),
-                  ),
-                ),
-                onChanged: (value) {
-                  if (value != null && value != selectedSeason) {
-                    setState(() => selectedSeason = value);
-                    _loadEpisodes();
-                  }
-                },
-              ),
+            SeasonPicker(
+              season: selectedSeason,
+              count: _seasonCount,
+              onChanged: (value) {
+                if (value == selectedSeason) return;
+                setState(() => selectedSeason = value);
+                _loadEpisodes();
+              },
             ),
           ],
         ),
@@ -152,7 +131,7 @@ class _EpisodesSectionState extends State<EpisodesSection> {
         padding: const EdgeInsets.symmetric(vertical: 16),
         child: Row(
           children: [
-            const Icon(Icons.cloud_off_rounded, color: Colors.white54),
+            const Icon(AppIcons.cloudOff, color: Colors.white54),
             const SizedBox(width: 12),
             const Expanded(
               child: Text("Couldn't load episodes",
@@ -160,7 +139,7 @@ class _EpisodesSectionState extends State<EpisodesSection> {
             ),
             TextButton.icon(
               onPressed: _loadEpisodes,
-              icon: const Icon(Icons.refresh_rounded),
+              icon: const Icon(AppIcons.refresh),
               label: const Text('Retry'),
             ),
           ],
@@ -179,13 +158,13 @@ class _EpisodesSectionState extends State<EpisodesSection> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = constraints.maxWidth >= 1100 ? 2 : 1;
-        const gap = 24.0;
+        const gap = 14.0;
         final itemWidth =
             (constraints.maxWidth - gap * (columns - 1)) / columns;
         return AnimationLimiter(
           child: Wrap(
             spacing: gap,
-            runSpacing: 8,
+            runSpacing: 14,
             children: [
               for (var i = 0; i < list.length; i++)
                 SizedBox(
@@ -193,13 +172,10 @@ class _EpisodesSectionState extends State<EpisodesSection> {
                   child: StaggeredEntrance(
                     index: i,
                     columnCount: columns,
-                    child: _fitToWidth(
-                      itemWidth,
-                      EpisodesList(
-                        episode: list[i],
-                        data: widget.data,
-                        airDate: airDate,
-                      ),
+                    child: EpisodesList(
+                      episode: list[i],
+                      data: widget.data,
+                      airDate: airDate,
                     ),
                   ),
                 ),
@@ -207,16 +183,6 @@ class _EpisodesSectionState extends State<EpisodesSection> {
           ),
         );
       },
-    );
-  }
-
-  /// [EpisodesList] sizes itself from the screen width; give it the width it
-  /// actually has so it never overflows next to a rail or in a column.
-  Widget _fitToWidth(double width, Widget child) {
-    final media = MediaQuery.of(context);
-    return MediaQuery(
-      data: media.copyWith(size: Size(width, media.size.height)),
-      child: child,
     );
   }
 

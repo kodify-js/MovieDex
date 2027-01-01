@@ -21,7 +21,7 @@ class _DescriptionTextState extends State<DescriptionText> {
 
   @override
   Widget build(BuildContext context) {
-    final style = TextStyle(fontSize: 16, color: Colors.grey[200], height: 1.4);
+    final style = TextStyle(fontSize: 16, color: const Color(0xFFE2DBDF), height: 1.45);
     if (widget.text.trim().isEmpty) return const SizedBox.shrink();
 
     return LayoutBuilder(

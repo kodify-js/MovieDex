@@ -9,9 +9,12 @@ MovieDex is a Flutter-based movie and TV show streaming application that provide
 ## Features
 
 - 🎬 Movie & TV show streaming with multiple servers and automatic fallback
-- 🌐 **Web (embed) player** – an in-app WebView player with a server switcher and pop-up/redirect blocking; works when native stream extraction fails
+- 🌐 **Web (embed) player** – an in-app WebView player (VidRift, Vidy, VidZee) with a server switcher, resume, Continue Watching and pop-up/redirect blocking; works when native stream extraction fails
+- 🎞️ **Trailers** – watch a title's trailers and teasers from its details page
 - ⬇️ **Offline downloads** – persistent queue, pause/resume (even after a restart), parallel segment downloads, AES-128 HLS, Wi-Fi only mode, built-in offline player
-- 🔍 Advanced search, watchlist, watch history and continue watching
+- 🔍 Search with filters, watchlist, watch history and continue watching
+- 🧭 **Explore** – find something to watch without a name: combine genres and themes (Action + Rom-com) with year, rating, length, language and sorting
+- 🌸 **Anime mode** – an "Anime" switch on Home and Discover that limits browsing and search to anime
 - 📱 Responsive layouts for phones, foldables, tablets and desktop (bottom bar / navigation rail, adaptive grids, two-pane settings)
 - ✨ Smooth animations with a "Reduce motion" option
 - ⚙️ Extensive settings: default player, seek duration, playback speed, subtitles style, download location/quality/connections, text size, start-up tab and more
@@ -84,13 +87,49 @@ edit in `lib/api/secrets.dart`. Only `TMDB_API_KEY` is required.
 
 ### Optional: accounts & cloud sync (Appwrite)
 
-1. Create a project at [Appwrite Console](https://cloud.appwrite.io/) and add
-   a Flutter platform with the package name `com.kodify.moviedex`.
-2. Enable Email/Password auth, create a database with a watch-history and a
-   user-list collection.
-3. Fill `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID`,
-   `APPWRITE_WATCH_HISTORY_COLLECTION` and `APPWRITE_USER_LIST_COLLECTION` in
-   `env.json` (and `APPWRITE_ENDPOINT` if you self-host).
+1. Create a project in the [Appwrite Console](https://cloud.appwrite.io/). Add a
+   Flutter platform with the package name `com.kodify.moviedex` and enable
+   Email/Password auth.
+2. Create a server API key in the new project with `databases.read`,
+   `databases.write`, `tables.read`, `tables.write`, `columns.read`,
+   `columns.write`, `indexes.read`, and `indexes.write`.
+   Run the setup script with the **new** project's API
+   endpoint and project ID. The script prompts for the key or reads
+   `APPWRITE_API_KEY` from the shell environment.
+
+   ```bash
+   python3 scripts/setup_appwrite.py \
+     --endpoint 'https://<REGION>.cloud.appwrite.io/v1' \
+     --project-id '<NEW_PROJECT_ID>'
+   ```
+
+3. Copy the printed fields into your existing `env.json`, keeping your TMDB
+   config, then rebuild with `--dart-define-from-file=env.json`. Keep the server
+   key out of `env.json` because that file is used to build the client.
+
+The script creates the `moviedex` database and the `watch_history`,
+`user_list`, and `continue_watching` tables with a `user_id` index on each. Signed-in users can create
+rows, and row-level permissions keep client-created rows private to their
+creator. Rerun the script with the same arguments to finish a partial setup.
+For an existing project, rerun it against your current project and database to
+add the Continue Watching table. Updated clients use `continue_watching` by
+default. Set `APPWRITE_CONTINUE_WATCHING_COLLECTION` only if your table has a
+different ID. Native playback progress syncs when signed in with sync enabled.
+Use `--database-id` if you want a different database ID. See the
+[Appwrite API key scopes](https://appwrite.io/docs/partners/project/api-keys#scopes)
+and [table permissions](https://appwrite.io/docs/products/databases/tablesdb/permissions).
+
+If database creation returns 401 or 403, check that the server key has
+`databases.write` and belongs to the project whose ID and API endpoint you
+passed. A rerun also needs `databases.read` to check the existing database.
+For a self-hosted endpoint returning a generic 403, check whether the
+reverse proxy or access policy allows the request and forwards
+`X-Appwrite-Project` and `X-Appwrite-Key`.
+
+[Cloudflare error 1010](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/)
+means the edge blocked the client. The script identifies itself as
+`MovieDex-Appwrite-Setup/1.0`. If the error persists, ask the host administrator
+to allow API requests to the Appwrite endpoint or provide an approved endpoint.
 
 Without these values the app works fully offline and simply hides sync.
 

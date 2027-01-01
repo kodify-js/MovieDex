@@ -177,7 +177,7 @@ class Responsive {
 
   /// Font size for section titles ("Trending", genre rows...).
   static double sectionTitleSize(BuildContext context) =>
-      value(context, compact: 19.0, medium: 21.0, expanded: 22.0, large: 24.0);
+      value(context, compact: 17.0, medium: 18.0, expanded: 19.0, large: 20.0);
 }
 
 /// Centers [child] and limits its width on large screens.

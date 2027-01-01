@@ -8,15 +8,16 @@ import 'package:moviedex/api/class/episode_class.dart';
 import 'package:moviedex/api/class/server_class.dart';
 import 'package:moviedex/api/class/stream_class.dart';
 import 'package:moviedex/api/class/subtitle_class.dart';
+import 'package:moviedex/api/contentproviders/anime_providers/shonen.dart';
 import 'package:moviedex/api/contentproviders/contentprovider.dart';
 import 'package:moviedex/utils/utils.dart';
 import 'package:moviedex/components/content_player.dart';
-import 'package:lottie/lottie.dart';
 import 'package:moviedex/services/content_store.dart';
 import 'package:http/http.dart' as http;
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/pages/embed_player_page.dart';
 import 'package:moviedex/utils/orientation.dart';
+import 'package:moviedex/widgets/player_waiting.dart';
 
 class WatchPage extends StatefulWidget {
   final Contentclass data;
@@ -25,6 +26,7 @@ class WatchPage extends StatefulWidget {
   final ContentStore? storage;
   final int? providerIndex;
   final String? airDate;
+  final bool resumeFromProgress;
   const WatchPage({
     super.key,
     required this.data,
@@ -33,6 +35,7 @@ class WatchPage extends StatefulWidget {
     required this.title,
     this.storage,
     this.airDate,
+    this.resumeFromProgress = false,
     this.providerIndex = 0,
   });
 
@@ -47,6 +50,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   List<StreamClass> _stream = [];
   bool isError = false;
   List<Episode>? episodes;
+  final Map<int, List<Episode>> _seasonEpisodes = {};
+  Episode? _nextEpisode;
+  Episode? _previousEpisode;
   bool isLoading = true;
   int? currentEpisodeNumber;
   int? currentSeasonNumber;
@@ -59,10 +65,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     try {
       if (_providerIndex < 0 ||
           _providerIndex >= contentProvider.providers.length) {
-        if (!mounted) return;
-        setState(() {
-          isError = true;
-        });
+        _markUnavailable();
+        return;
+      }
+      if (servers[_providerIndex].status == ServerStatus.unavailable) {
+        _providerIndex++;
+        getStream();
         return;
       }
       final provider = contentProvider.providers[_providerIndex];
@@ -75,21 +83,15 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
             servers[_providerIndex].status = ServerStatus.unavailable;
           }
           _providerIndex++;
-          if (_providerIndex >= contentProvider.providers.length) {
-            isError = true;
-          }
         });
-        if (!isError) getStream();
+        // Ends in _markUnavailable once every provider has been tried.
+        getStream();
       } else {
         setState(() {
           if (_providerIndex < servers.length) {
             servers[_providerIndex].status = ServerStatus.active;
           }
 
-          // Save this working server as preference
-          if (_providerIndex < servers.length) {
-            _savePreferredServer(servers[_providerIndex].name);
-          }
           if (_stream.first.subtitles != null &&
               _stream.first.subtitles!.isNotEmpty) {
             subtitles = _stream.first.subtitles;
@@ -102,14 +104,38 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         });
       }
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        isError = true;
-      });
+      debugPrint('Stream lookup failed: $e');
+      _markUnavailable();
     }
   }
 
+  /// Keeps the player open on the artwork and says so in a toast.
+  void _markUnavailable() {
+    if (!mounted) return;
+    setState(() {
+      isLoading = false;
+      isError = true;
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          content: Text('${widget.data.title} is not available right now')));
+  }
+
+  /// Starts the lookup again from the first provider.
+  void _retry() {
+    setState(() {
+      isError = false;
+      isLoading = true;
+      _stream = [];
+      _providerIndex = 0;
+    });
+    _start();
+  }
+
   void getSubtitles({int? id, int? episode, int? season}) async {
+    final requestedEpisode = currentEpisodeNumber;
+    final requestedSeason = currentSeasonNumber;
     try {
       final api = new Api();
       final imdbId = await api.getExternalIds(
@@ -122,7 +148,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           ? 'https://hilarious-rugelach-6767a8.netlify.app/?destination=https%3A%2F%2Frest.opensubtitles.org%2Fsearch%2Fepisode-${episode ?? widget.episodeNumber}%2Fimdbid-${imdbId.replaceAll("tt", "")}%2Fseason-${season ?? widget.seasonNumber}'
           : 'https://hilarious-rugelach-6767a8.netlify.app/?destination=https%3A%2F%2Frest.opensubtitles.org%2Fsearch%2Fimdbid-${imdbId.replaceAll("tt", "")}'));
       final response = jsonDecode(data.body);
-      if (!mounted) return;
+      if (!mounted ||
+          currentEpisodeNumber != requestedEpisode ||
+          currentSeasonNumber != requestedSeason) return;
       setState(() {
         subtitles = (response as List)
             .where((e) => !_addedSub.contains(e['LanguageName']))
@@ -136,27 +164,27 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         }).toList();
       });
     } catch (e) {
-      subtitles = [];
+      debugPrint('Could not load subtitles: $e');
     }
   }
 
-  Future<void> _loadContentProvider(
-    bool isAnime,
-  ) async {
+  Future<void> _loadContentProvider() async {
     contentProvider = ContentProvider(
-      title: "${widget.data.title} ${widget.seasonNumber != null && widget.seasonNumber! > 1 ? "Season ${widget.seasonNumber}" : ""}",
+      title: widget.data.title,
       id: widget.data.id,
       type: widget.data.type,
-      episodeNumber: widget.episodeNumber,
-      seasonNumber: widget.seasonNumber,
+      episodeNumber: currentEpisodeNumber,
+      seasonNumber: currentSeasonNumber,
       airDate: widget.airDate,
       animeEpisode: [],
-      isAnime: isAnime,
+      isAnime: widget.data.isAnime,
+      year: widget.data.releaseYear(season: currentSeasonNumber),
+      releaseDate: widget.data.releaseDate,
     );
     await contentProvider.loadRiveProviders();
     // Initialize servers from content provider
     servers = contentProvider.providers
-        .map((provider) => ServerClass(name: provider.name))
+        .map((provider) => ServerClass(name: provider.name ?? 'Rive'))
         .toList();
   }
 
@@ -166,8 +194,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     // Register as lifecycle observer
     WidgetsBinding.instance.addObserver(this);
 
-    currentEpisodeNumber = widget.episodeNumber;
-    currentSeasonNumber = widget.seasonNumber;
+    final isTv = widget.data.type == ContentType.tv.value;
+    currentEpisodeNumber = isTv ? widget.episodeNumber ?? 1 : null;
+    currentSeasonNumber = isTv ? widget.seasonNumber ?? 1 : null;
 
     // Use provided storage or create new one
     storage = widget.storage;
@@ -175,33 +204,42 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       _initStorage();
     }
 
-    if (widget.data.type == ContentType.tv.value) {
+    if (isTv) {
       _loadEpisodes();
     }
 
     // Set full immersive mode with improved reliability
     _setImmersiveMode();
 
-    _loadContentProvider(widget.data.genres.contains("Animation")).then((_) {
+    _start();
+  }
+
+  Future<void> _start() async {
+    try {
+      await _loadContentProvider();
       if (!mounted) return;
-      _loadPreferredServer().then((_) {
-        if (!mounted) return;
-        if (_stream.isEmpty) {
-          getStream();
-        } else {
-          setState(() {
-            if (_stream.first.subtitles != null &&
-                _stream.first.subtitles!.isNotEmpty) {
-              subtitles = _stream.first.subtitles;
-            } else {
-              getSubtitles(
-                  episode: contentProvider.episodeNumber,
-                  season: contentProvider.seasonNumber);
-            }
-            isLoading = false;
-          });
-        }
-      });
+      await _loadPreferredServer();
+    } catch (e) {
+      // Used to leave the page loading forever.
+      debugPrint('Player setup failed: $e');
+      _markUnavailable();
+      return;
+    }
+    if (!mounted) return;
+    if (_stream.isEmpty) {
+      getStream();
+      return;
+    }
+    setState(() {
+      if (_stream.first.subtitles != null &&
+          _stream.first.subtitles!.isNotEmpty) {
+        subtitles = _stream.first.subtitles;
+      } else {
+        getSubtitles(
+            episode: contentProvider.episodeNumber,
+            season: contentProvider.seasonNumber);
+      }
+      isLoading = false;
     });
   }
 
@@ -232,51 +270,47 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     }
   }
 
-  // Enhanced method to load the preferred server with fallback
+  // Anime starts on Shonen. Otherwise, and when Shonen has nothing, prefer a
+  // server that previously initialized playback.
   Future<void> _loadPreferredServer() async {
+    _providerIndex = widget.providerIndex ?? 0;
+    if (await _tryServer(Shonen.serverName) || !mounted) return;
     try {
-      // Get the appropriate preference based on content type
       final preferredServer =
           await SettingsService.instance.getPreferredServer(widget.data);
-
-      if (preferredServer != null) {
-        bool preferredServerAvailable = false;
-        bool preferredServerUsable = false;
-
-        // Find index of preferred server if it exists
-        for (int i = 0; i < servers.length; i++) {
-          if (servers[i].name == preferredServer) {
-            _providerIndex = i;
-            preferredServerAvailable = true;
-
-            // Try to get stream from preferred server
-            try {
-              _stream = await contentProvider.providers[i].getStream();
-              _stream = _stream.where((element) => !element.isError).toList();
-              if (_stream.isNotEmpty) {
-                preferredServerUsable = true;
-              }
-            } catch (e) {
-              debugPrint('Error loading stream from preferred server: $e');
-            }
-            break;
-          }
-        }
-
-        // If preferred server isn't available or usable, fall back to default behavior
-        if (!preferredServerAvailable || !preferredServerUsable) {
-          debugPrint(
-              'Preferred server "$preferredServer" not available/usable for this content');
-          _providerIndex = widget.providerIndex ?? 0;
-        }
-      } else {
-        _providerIndex = widget.providerIndex ?? 0;
+      if (!mounted ||
+          preferredServer == null ||
+          ContentProvider.isLowerPriorityRiveServer(preferredServer)) {
+        return;
       }
+      await _tryServer(preferredServer);
     } catch (e) {
-      // Fallback to default or provided index
       debugPrint('Error loading preferred server: $e');
-      _providerIndex = widget.providerIndex ?? 0;
     }
+  }
+
+  /// Loads the streams of the server called [name], if it is listed.
+  Future<bool> _tryServer(String name) async {
+    final index = servers.indexWhere((server) => server.name == name);
+    if (index < 0 || servers[index].status == ServerStatus.unavailable) {
+      return false;
+    }
+    try {
+      final streams = await contentProvider.providers[index].getStream();
+      if (!mounted) return false;
+      _stream = streams.where((stream) => !stream.isError).toList();
+    } catch (e) {
+      debugPrint('Error loading $name: $e');
+      if (!mounted) return false;
+      _stream = [];
+    }
+    if (_stream.isEmpty) {
+      servers[index].status = ServerStatus.unavailable;
+      return false;
+    }
+    _providerIndex = index;
+    servers[index].status = ServerStatus.active;
+    return true;
   }
 
   Future<void> _initStorage() async {
@@ -295,100 +329,103 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadEpisodes() async {
+    final season = currentSeasonNumber;
+    final episode = currentEpisodeNumber;
+    if (season == null || episode == null) return;
+    bool isCurrent() =>
+        mounted &&
+        currentSeasonNumber == season &&
+        currentEpisodeNumber == episode;
     try {
-      if (currentSeasonNumber == null) return;
+      final seasonEpisodes = await _episodesForSeason(season);
+      if (!isCurrent()) return;
+      setState(() {
+        episodes = seasonEpisodes;
+        _nextEpisode =
+            seasonEpisodes.where((e) => e.episode > episode).firstOrNull;
+        _previousEpisode = seasonEpisodes.reversed
+            .where((e) => e.episode < episode)
+            .firstOrNull;
+      });
 
-      final episodesList = await Api().getEpisodes(
-        id: widget.data.id,
-        season: currentSeasonNumber!,
-      );
-
-      if (mounted) {
-        setState(() {
-          episodes = episodesList;
-          isLoading = false;
-        });
+      if (_nextEpisode != null) return;
+      final laterSeasons = (widget.data.seasons ?? [])
+          .map((item) => item.season)
+          .where((number) => number > season)
+          .toList()
+        ..sort();
+      for (final number in laterSeasons) {
+        final nextSeason = await _episodesForSeason(number);
+        if (!isCurrent()) return;
+        if (nextSeason.isNotEmpty) {
+          setState(() => _nextEpisode = nextSeason.first);
+          return;
+        }
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          isLoading = false;
-        });
-      }
-      // Handle error
+    } catch (error) {
+      debugPrint('Could not load episodes: $error');
     }
   }
 
-  void _handleEpisodeSelected(int episodeNumber) async {
+  Future<List<Episode>> _episodesForSeason(int season) async {
+    final cached = _seasonEpisodes[season];
+    if (cached != null) return cached;
+    final items = await Api().getEpisodes(
+      id: widget.data.id,
+      season: season,
+      includeWithoutStill: true,
+    );
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final released = items.where((item) {
+      final airDate = DateTime.tryParse(item.airDate);
+      return airDate == null || airDate.isBefore(tomorrow);
+    }).toList()
+      ..sort((a, b) => a.episode.compareTo(b.episode));
+    return _seasonEpisodes[season] = released;
+  }
+
+  void _handleEpisodeSelected(Episode episode) {
+    if (isLoading ||
+        (episode.season == currentSeasonNumber &&
+            episode.episode == currentEpisodeNumber)) return;
     setState(() {
       isLoading = true;
       isError = false;
-      currentEpisodeNumber = episodeNumber;
-      _stream = []; // Clear current stream
+      currentEpisodeNumber = episode.episode;
+      currentSeasonNumber = episode.season;
+      episodes = _seasonEpisodes[episode.season];
+      _nextEpisode = null;
+      _previousEpisode = null;
+      _stream = [];
+      subtitles = null;
+      _addedSub.clear();
     });
+    unawaited(_rememberEpisode());
+    unawaited(_loadEpisodes());
+    unawaited(_start());
+  }
 
-    // Create new content provider for selected episode
-    if (contentProvider.animeEpisode != null) {
-      contentProvider = ContentProvider(
-          title: widget.data.title,
-          id: widget.data.id,
-          type: widget.data.type,
-          airDate: widget.airDate,
-          episodeNumber: episodeNumber,
-          seasonNumber: currentSeasonNumber,
-          animeEpisode: contentProvider.animeEpisode,
-          isAnime: contentProvider.isAnime);
-    } else {
-      contentProvider = ContentProvider(
-          title: widget.data.title,
-          id: widget.data.id,
-          type: widget.data.type,
-          episodeNumber: episodeNumber,
-          airDate: widget.airDate,
-          seasonNumber: currentSeasonNumber,
-          isAnime: contentProvider.isAnime);
+  Future<void> _rememberEpisode() async {
+    final season = currentSeasonNumber;
+    final episode = currentEpisodeNumber;
+    if (SettingsService.instance.isIncognito) return;
+    try {
+      await storage?.put('season', 'S$season');
+      await storage?.put('episode', 'E$episode');
+    } catch (error) {
+      debugPrint('Could not remember selected episode: $error');
     }
-
-    // Load the Rive providers for the new episode too, then reset servers.
-    await contentProvider.loadRiveProviders();
-    if (!mounted) return;
-    _providerIndex = 0;
-    servers = contentProvider.providers
-        .map((provider) => ServerClass(name: provider.name))
-        .toList();
-
-    // Load preferred server index
-    _loadPreferredServer().then((_) {
-      if (!mounted) return;
-      if (_stream.isEmpty) {
-        getStream();
-      } else {
-        setState(() {
-          if (_stream.first.subtitles != null &&
-              _stream.first.subtitles!.isNotEmpty) {
-            subtitles = _stream.first.subtitles;
-          } else {
-            getSubtitles(
-                episode: contentProvider.episodeNumber,
-                season: contentProvider.seasonNumber);
-          }
-          isLoading = false;
-        });
-      }
-    });
   }
 
   Future<bool> _resetActiveServers(int index) async {
     if (!mounted) return false;
-    if (index >= servers.length ||
-        index >= contentProvider.providers.length) {
-      setState(() {
-        isLoading = false;
-        isError = true;
-      });
+    if (index >= servers.length || index >= contentProvider.providers.length) {
+      _markUnavailable();
       return false;
     }
-    if (index == _providerIndex) {
+    servers[_providerIndex].status = ServerStatus.unavailable;
+    if (servers[index].status == ServerStatus.unavailable) {
       return _resetActiveServers(index + 1);
     }
     setState(() {
@@ -415,9 +452,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           }
           _providerIndex = index;
           servers[index].status = ServerStatus.active;
-
-          // Save preferred server
-          _savePreferredServer(servers[index].name);
         });
         return true;
       }
@@ -428,7 +462,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         isLoading = false;
         servers[index].status = ServerStatus.unavailable;
       });
-      return false;
+      return _resetActiveServers(index + 1);
     }
   }
 
@@ -465,9 +499,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           }
           _providerIndex = index;
           servers[index].status = ServerStatus.active;
-
-          // Save preferred server
-          _savePreferredServer(servers[index].name);
         });
         return true;
       }
@@ -498,15 +529,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Widget _buildLoadingState() {
-    return Container(
-      color: Theme.of(context).colorScheme.surface,
-      child: const Center(
-        child: CircularProgressIndicator(),
-      ),
-    );
-  }
-
   /// Replaces this page with the web (embed) player for the same content.
   Future<void> _openWebPlayer() async {
     final isTv = widget.data.type == ContentType.tv.value;
@@ -516,7 +538,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       final ok = await EmbedPlayerPage.openExternally(EmbedPlayerPage.buildUrl(
           widget.data,
           season: season,
-          episode: episode));
+          episode: episode,
+          accent: Theme.of(context).colorScheme.primary));
       if (!ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open the browser')),
@@ -534,101 +557,69 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     ));
   }
 
-  Widget _buildErrorState() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Lottie.asset(
-              'assets/animations/error.json',
-              width: 150,
-              height: 150,
-              repeat: false,
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              "Oops! Stream not found",
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              "We couldn't find a stream for this content",
-              style: TextStyle(
-                color: Colors.grey,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _openWebPlayer,
-              icon: const Icon(Icons.public),
-              label: const Text("Watch with web player"),
-              style: FilledButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
-                textStyle: const TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.bold),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            ElevatedButton.icon(
-              onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(
-                Icons.arrow_back,
-                color: Colors.white,
-              ),
-              label: const Text("Go Back"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-            ),
-          ],
+  Widget _buildWaiting() {
+    final episode = widget.data.type == ContentType.tv.value
+        ? 'Season ${currentSeasonNumber ?? 1}, episode ${currentEpisodeNumber ?? 1}'
+        : null;
+    return PlayerWaitingView(
+      backdrop: widget.data.backdrop,
+      title: widget.data.title,
+      subtitle: episode,
+      unavailable: isError,
+      onBack: () => Navigator.of(context).pop(),
+      onRetry: _retry,
+      actions: [
+        OutlinedButton(
+          onPressed: _openWebPlayer,
+          child: const Text('Use web player'),
         ),
-      ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.black,
       body: _stream.isNotEmpty && !isLoading && !isError
           ? SizedBox(
               width: double.infinity,
               height: double.infinity,
               child: ContentPlayer(
+                key: ValueKey((
+                  currentSeasonNumber,
+                  currentEpisodeNumber,
+                  _providerIndex
+                )),
                 data: widget.data,
                 streams: _stream,
                 contentType: widget.data.type,
                 title: widget.title,
                 episodes: episodes,
                 currentEpisode: currentEpisodeNumber,
+                currentSeason: currentSeasonNumber,
+                nextEpisode: _nextEpisode,
+                previousEpisode: _previousEpisode,
+                resumeFromProgress: widget.resumeFromProgress,
                 onEpisodeSelected: _handleEpisodeSelected,
                 subtitles: subtitles,
                 servers: servers,
                 onServerChanged: _handleServerChanged,
                 onActiveServerReset: _resetActiveServers,
+                onPlaybackReady: (index) {
+                  if (index == _providerIndex && index < servers.length) {
+                    final name = servers[index].name;
+                    // Shonen always goes first, so keep the best fallback.
+                    if (name != Shonen.serverName &&
+                        !ContentProvider.isLowerPriorityRiveServer(name)) {
+                      _savePreferredServer(name);
+                    }
+                  }
+                },
                 currentServerIndex: _providerIndex,
               ),
             )
-          : !isError
-              ? _buildLoadingState()
-              : _buildErrorState(),
+          : _buildWaiting(),
     );
   }
 }

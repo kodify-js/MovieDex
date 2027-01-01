@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -134,19 +135,19 @@ class _AboutSettingsState extends State<AboutSettings> {
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
                       _GitHubStat(
-                        icon: Icons.star_rounded,
+                        icon: AppIcons.star,
                         count: '${repo['stargazers_count'] ?? 0}',
                         label: 'Stars',
                         color: scheme.primary,
                       ),
                       _GitHubStat(
-                        icon: Icons.call_split_rounded,
+                        icon: AppIcons.split,
                         count: '${repo['forks_count'] ?? 0}',
                         label: 'Forks',
                         color: Colors.green,
                       ),
                       _GitHubStat(
-                        icon: Icons.remove_red_eye_rounded,
+                        icon: AppIcons.eye,
                         count: '${repo['watchers_count'] ?? 0}',
                         label: 'Watchers',
                         color: Colors.purple,
@@ -171,7 +172,7 @@ class _AboutSettingsState extends State<AboutSettings> {
                   foregroundImage: maintainer['avatar_url'] is String
                       ? NetworkImage(maintainer['avatar_url'] as String)
                       : null,
-                  child: const Icon(Icons.person_outline),
+                  child: const Icon(AppIcons.person),
                 ),
                 title: Text(
                   '${maintainer['name'] ?? maintainer['login'] ?? _repoOwner}',
@@ -184,7 +185,7 @@ class _AboutSettingsState extends State<AboutSettings> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                trailing: const Icon(AppIcons.openExternal, size: 18),
                 onTap: maintainer['html_url'] is String
                     ? () => _launch(maintainer['html_url'] as String)
                     : null,
@@ -195,22 +196,22 @@ class _AboutSettingsState extends State<AboutSettings> {
           title: 'Links',
           children: [
             SettingsTile(
-              icon: Icons.code_rounded,
+              icon: AppIcons.code,
               title: 'View on GitHub',
-              trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+              trailing: const Icon(AppIcons.openExternal, size: 18),
               onTap: () => _launch('https://github.com/$_repoOwner/$_repoName'),
             ),
             SettingsTile(
-              icon: Icons.bug_report_outlined,
+              icon: AppIcons.bug,
               title: 'Report an issue',
-              trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+              trailing: const Icon(AppIcons.openExternal, size: 18),
               onTap: () =>
                   _launch('https://github.com/$_repoOwner/$_repoName/issues'),
             ),
             SettingsTile(
-              icon: Icons.description_outlined,
+              icon: AppIcons.document,
               title: 'Open source licences',
-              trailing: const Icon(Icons.chevron_right_rounded),
+              trailing: const Icon(AppIcons.chevronRight),
               onTap: () => showLicensePage(
                 context: context,
                 applicationName: 'MovieDex',

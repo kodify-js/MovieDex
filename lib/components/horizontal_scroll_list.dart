@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/pages/info_page.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/widgets/glass.dart';
 import 'package:moviedex/widgets/motion.dart';
 import 'package:moviedex/widgets/poster_card.dart';
 import 'package:moviedex/widgets/skeletons.dart';
@@ -119,7 +121,7 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
     final pad = Responsive.pagePadding(context);
     final itemWidth = widget.itemWidth ?? Responsive.posterWidth(context);
     final itemHeight = itemWidth * 1.5;
-    final spacing = Responsive.value(context, compact: 10.0, medium: 12.0);
+    final spacing = Responsive.value(context, compact: 12.0, medium: 16.0);
 
     return FutureBuilder<dynamic>(
       future: _future,
@@ -143,14 +145,15 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(pad, 16, pad, 6),
+              padding: EdgeInsets.fromLTRB(pad, 22, pad, 2),
               child: Text(
                 widget.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: Responsive.sectionTitleSize(context),
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
                   color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),
@@ -172,7 +175,7 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
         padding: EdgeInsets.symmetric(horizontal: pad),
         child: Row(
           children: [
-            const Icon(Icons.cloud_off_rounded, color: Colors.white54),
+            const Icon(AppIcons.cloudOff, color: Colors.white54),
             const SizedBox(width: 12),
             const Expanded(
               child: Text(
@@ -183,7 +186,7 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
             ),
             TextButton.icon(
               onPressed: _retry,
-              icon: const Icon(Icons.refresh_rounded),
+              icon: const Icon(AppIcons.refresh),
               label: const Text('Retry'),
             ),
           ],
@@ -215,10 +218,7 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
           itemBuilder: (context, index) {
             final item = data[index];
             final heroTag = 'poster-$_heroScope-${item.id}-$index';
-            return StaggeredEntrance(
-              index: index,
-              horizontal: true,
-              child: SizedBox(
+            final poster = SizedBox(
                 width: itemWidth,
                 height: itemHeight,
                 child: PosterCard(
@@ -226,10 +226,28 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
                   width: itemWidth,
                   heroTag: heroTag,
                   semanticLabel: item.title,
-                  badge: widget.showNumber ? RankBadge(rank: index + 1) : null,
                   onTap: () => _openInfo(item, heroTag),
-                ),
-              ),
+                ));
+            return StaggeredEntrance(
+              index: index,
+              horizontal: true,
+              child: !widget.showNumber
+                  ? poster
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        SizedBox(
+                          width: RankNumber.widthFor(index + 1, itemHeight),
+                          child: OverflowBox(
+                            maxWidth: double.infinity,
+                            alignment: Alignment.bottomLeft,
+                            child: RankNumber(
+                                rank: index + 1, height: itemHeight),
+                          ),
+                        ),
+                        poster,
+                      ],
+                    ),
             );
           },
         ),
@@ -272,25 +290,14 @@ class _HorizontalScrollListState extends State<HorizontalScrollList>
         child: AnimatedOpacity(
           opacity: visible ? 1 : 0,
           duration: Motion.of(context, Motion.short),
-          child: Container(
-            width: 56,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: left ? Alignment.centerLeft : Alignment.centerRight,
-                end: left ? Alignment.centerRight : Alignment.centerLeft,
-                colors: [
-                  Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
-                  Colors.transparent,
-                ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Center(
+              child: GlassIconButton(
+                tooltip: left ? 'Scroll left' : 'Scroll right',
+                onPressed: () => _scrollBy(left ? -1 : 1),
+                icon: left ? AppIcons.chevronLeft : AppIcons.chevronRight,
               ),
-            ),
-            alignment: Alignment.center,
-            child: IconButton.filledTonal(
-              tooltip: left ? 'Scroll left' : 'Scroll right',
-              onPressed: () => _scrollBy(left ? -1 : 1),
-              icon: Icon(left
-                  ? Icons.chevron_left_rounded
-                  : Icons.chevron_right_rounded),
             ),
           ),
         ),

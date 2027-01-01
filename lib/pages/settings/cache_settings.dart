@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/services/cache_service.dart';
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/utils/format_utils.dart';
@@ -64,7 +65,7 @@ class _CacheSettingsState extends State<CacheSettings> {
             'and reduce data usage.',
         children: [
           SettingsTile(
-            icon: Icons.sd_storage_outlined,
+            icon: AppIcons.storage,
             title: 'Cache size',
             subtitle: _cacheSize == null
                 ? 'Calculating…'
@@ -81,7 +82,7 @@ class _CacheSettingsState extends State<CacheSettings> {
                   ),
           ),
           SettingsChoiceTile<int>(
-            icon: Icons.timer_outlined,
+            icon: AppIcons.timer,
             title: 'Cache duration',
             value: settings.cacheValidityMinutes,
             options: [

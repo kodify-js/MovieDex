@@ -3,6 +3,7 @@
 // Part of MovieDex - MIT Licensed
 
 import 'package:flutter/material.dart';
+import 'package:moviedex/utils/app_icons.dart';
 
 /// One selectable value of a choice / segmented setting.
 class SettingsOption<T> {
@@ -55,7 +56,6 @@ class SettingsGroup extends StatelessWidget {
                 style: theme.textTheme.labelLarge?.copyWith(
                   color: scheme.primary,
                   fontWeight: FontWeight.w600,
-                  letterSpacing: 0.4,
                 ),
               ),
             ),
@@ -65,10 +65,7 @@ class SettingsGroup extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             color: scheme.surfaceContainer,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-              side: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.3),
-              ),
+              borderRadius: BorderRadius.circular(26),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -249,9 +246,7 @@ class SettingsChoiceTile<T> extends StatelessWidget {
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 24),
                 leading: Icon(
-                  o.value == value
-                      ? Icons.radio_button_checked_rounded
-                      : Icons.radio_button_unchecked_rounded,
+                  o.value == value ? AppIcons.radioOn : AppIcons.circle,
                   color: o.value == value ? scheme.primary : null,
                 ),
                 title: Text(o.label),
@@ -272,7 +267,7 @@ class SettingsChoiceTile<T> extends StatelessWidget {
       leading: Icon(icon),
       title: Text(title),
       subtitle: Text(_currentLabel, style: TextStyle(color: scheme.primary)),
-      trailing: const Icon(Icons.unfold_more_rounded),
+      trailing: const Icon(AppIcons.upDown, size: 18),
       onTap: () => _pick(context),
     );
   }

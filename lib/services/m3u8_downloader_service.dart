@@ -546,9 +546,10 @@ class M3U8DownloaderService {
   // ---------------------------------------------------------------------
 
   Map<String, String> _headersFor(DownloadJob job) => {
-        'User-Agent': _defaultUserAgent,
-        'Accept': '*/*',
-        ...job.headers,
+        'user-agent': _defaultUserAgent,
+        'accept': '*/*',
+        for (final header in job.headers.entries)
+          header.key.toLowerCase(): header.value,
       };
 
   Future<String> _fetchText(_ActiveTask task, String url) async {

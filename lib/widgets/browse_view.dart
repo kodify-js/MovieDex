@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:moviedex/api/class/content_class.dart';
 import 'package:moviedex/components/carousel.dart';
 import 'package:moviedex/components/horizontal_scroll_list.dart';
-import 'package:moviedex/pages/search_page.dart';
 import 'package:moviedex/utils/responsive.dart';
 import 'package:moviedex/widgets/error_widget.dart';
 import 'package:moviedex/widgets/motion.dart';
@@ -16,16 +15,27 @@ class BrowseRow {
   const BrowseRow(this.title, this.fetch, {this.ranked = false});
 }
 
-/// Shared layout of the Movies and TV Shows tabs: app bar, hero carousel and
-/// lazily-built poster rows. Pull to refresh reloads everything.
+/// Hero carousel followed by lazily-built poster rows. Pull to refresh
+/// reloads everything.
+///
+/// [header] scrolls with the content. [local] is shown between the hero and
+/// the rows and stays available when the network request fails.
 class BrowseView extends StatefulWidget {
   final Future<List<Contentclass>> Function() fetchFeatured;
   final List<BrowseRow> rows;
+  final Widget? header;
+  final Widget? local;
+
+  /// Draws the hero edge to edge behind the status bar (Home on phones).
+  final bool fullBleed;
 
   const BrowseView({
     super.key,
     required this.fetchFeatured,
     required this.rows,
+    this.header,
+    this.local,
+    this.fullBleed = false,
   });
 
   @override
@@ -38,6 +48,10 @@ class _BrowseViewState extends State<BrowseView> {
   /// Bumped on refresh so rows re-create their state (and refetch).
   int _generation = 0;
 
+  /// Own scroll memory: Home, Movies and TV shows share one route and would
+  /// otherwise restore each other's positions.
+  PageStorageBucket _bucket = PageStorageBucket();
+
   @override
   void initState() {
     super.initState();
@@ -49,6 +63,7 @@ class _BrowseViewState extends State<BrowseView> {
     setState(() {
       _featured = next;
       _generation++;
+      _bucket = PageStorageBucket();
     });
     try {
       await next;
@@ -59,97 +74,94 @@ class _BrowseViewState extends State<BrowseView> {
 
   @override
   Widget build(BuildContext context) {
-    final pad = Responsive.pagePadding(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'MovieDex',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        titleSpacing: pad,
-        toolbarHeight: Responsive.isShortHeight(context) ? 48 : kToolbarHeight,
-        actions: [
-          IconButton(
-            tooltip: 'Search',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (context) => const SearchPage()),
-              );
-            },
-            icon: const Icon(Icons.search),
-          ),
-          SizedBox(width: (pad - 12).clamp(4.0, 40.0)),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: _refresh,
-        child: FutureBuilder<List<Contentclass>>(
-          future: _featured,
-          builder: (context, snapshot) {
-            final loading = snapshot.connectionState == ConnectionState.waiting;
-            if (snapshot.hasError && !loading) {
-              return LayoutBuilder(
-                builder: (context, constraints) => SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  child: ConstrainedBox(
-                    constraints:
-                        BoxConstraints(minHeight: constraints.maxHeight),
-                    child: ContentErrorWidget(
-                      error: snapshot.error.toString(),
-                      onRetry: _refresh,
-                    ),
-                  ),
-                ),
-              );
-            }
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      edgeOffset: MediaQuery.paddingOf(context).top,
+      child: FutureBuilder<List<Contentclass>>(
+        future: _featured,
+        builder: (context, snapshot) {
+          final loading = snapshot.connectionState == ConnectionState.waiting;
+          final failed = snapshot.hasError && !loading;
+          final heroHeight = widget.fullBleed
+              ? (MediaQuery.sizeOf(context).height * 0.66).clamp(380.0, 640.0)
+              : Responsive.heroHeight(context);
 
-            final heroHeight = Responsive.heroHeight(context);
-            return CustomScrollView(
-              key: PageStorageKey('browse-$_generation'),
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                SliverToBoxAdapter(
-                  child: AnimatedSwitcher(
-                    duration: Motion.of(context, Motion.long),
-                    switchInCurve: Motion.enter,
-                    switchOutCurve: Motion.exit,
-                    child: loading
-                        ? HeroSkeleton(
-                            key: const ValueKey('hero-skeleton'),
-                            height: heroHeight,
-                          )
-                        : Carousel(
-                            key: ValueKey('hero-$_generation'),
-                            data: snapshot.data ?? const [],
-                          ),
-                  ),
-                ),
-                if (loading)
-                  SliverList.builder(
-                    itemCount: 3,
-                    itemBuilder: (_, __) => const PosterRowSkeleton(),
-                  )
-                else
-                  SliverMaxWidth(
-                    padHorizontally: false,
-                    bottom: 24,
-                    sliver: SliverList.builder(
-                      itemCount: widget.rows.length,
-                      itemBuilder: (context, index) {
-                        final row = widget.rows[index];
-                        return HorizontalScrollList(
-                          key: ValueKey('${row.title}-$_generation'),
-                          title: row.title,
-                          fetchMovies: row.fetch,
-                          showNumber: row.ranked,
-                        );
-                      },
+          return PageStorage(
+              bucket: _bucket,
+              child: CustomScrollView(
+                key: PageStorageKey('browse-$_generation'),
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (widget.header != null)
+                    SliverToBoxAdapter(child: widget.header),
+                  if (failed)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                            0,
+                            widget.fullBleed
+                                ? MediaQuery.paddingOf(context).top + 64
+                                : 32,
+                            0,
+                            32),
+                        child: ContentErrorWidget(
+                          error: snapshot.error.toString(),
+                          onRetry: _refresh,
+                        ),
+                      ),
+                    )
+                  else
+                    SliverToBoxAdapter(
+                      child: AnimatedSwitcher(
+                        duration: Motion.of(context, Motion.long),
+                        switchInCurve: Motion.enter,
+                        switchOutCurve: Motion.exit,
+                        child: loading
+                            ? HeroSkeleton(
+                                key: const ValueKey('hero-skeleton'),
+                                height: heroHeight,
+                                fullBleed: widget.fullBleed,
+                              )
+                            : Carousel(
+                                key: ValueKey('hero-$_generation'),
+                                data: (snapshot.data ?? const [])
+                                    .take(8)
+                                    .toList(),
+                                height: heroHeight,
+                                fullBleed: widget.fullBleed,
+                              ),
+                      ),
                     ),
+                  if (widget.local != null)
+                    SliverToBoxAdapter(child: widget.local),
+                  if (loading)
+                    SliverList.builder(
+                      itemCount: 2,
+                      itemBuilder: (_, __) => const PosterRowSkeleton(),
+                    )
+                  else if (!failed)
+                    SliverMaxWidth(
+                      padHorizontally: false,
+                      sliver: SliverList.builder(
+                        itemCount: widget.rows.length,
+                        itemBuilder: (context, index) {
+                          final row = widget.rows[index];
+                          return HorizontalScrollList(
+                            key: ValueKey('${row.title}-$_generation'),
+                            title: row.title,
+                            fetchMovies: row.fetch,
+                            showNumber: row.ranked,
+                          );
+                        },
+                      ),
+                    ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                        height: MediaQuery.paddingOf(context).bottom + 24),
                   ),
-              ],
-            );
-          },
-        ),
+                ],
+              ));
+        },
       ),
     );
   }

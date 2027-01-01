@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:moviedex/api/embed/embed_servers.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/services/settings_service.dart';
 
 class PlaybackSettings extends StatefulWidget {
@@ -74,9 +75,9 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
       listenable: _settings,
       builder: (context, _) {
         final s = _settings;
-        final serverId = s.defaultEmbedServer.isEmpty
-            ? EmbedServers.builtIn.first.id
-            : s.defaultEmbedServer;
+        final serverId = s.defaultEmbedServer == EmbedServers.customId
+            ? EmbedServers.customId
+            : EmbedServers.byId(s.defaultEmbedServer).id;
         final language = s.preferredLanguage;
 
         return Column(
@@ -86,7 +87,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
               title: 'Player',
               children: [
                 SettingsChoiceTile<PlayerMode>(
-                  icon: Icons.smart_display_outlined,
+                  icon: AppIcons.tv,
                   title: 'Default player',
                   value: s.playerMode,
                   options: const [
@@ -101,12 +102,13 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                   onChanged: s.setPlayerMode,
                 ),
                 SettingsChoiceTile<String>(
-                  icon: Icons.dns_outlined,
+                  icon: AppIcons.server,
                   title: 'Default web server',
                   value: serverId,
                   options: [
                     for (final server in EmbedServers.builtIn)
-                      SettingsOption(server.id, server.name),
+                      SettingsOption(server.id, server.name,
+                          description: server.description),
                     const SettingsOption(EmbedServers.customId, 'Custom',
                         description: 'Use your own URL template'),
                   ],
@@ -129,7 +131,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                         border: const OutlineInputBorder(),
                         suffixIcon: IconButton(
                           tooltip: 'Save',
-                          icon: const Icon(Icons.check_rounded),
+                          icon: const Icon(AppIcons.check),
                           onPressed: _saveTemplate,
                         ),
                       ),
@@ -142,7 +144,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                     ),
                   ),
                 SettingsSwitchTile(
-                  icon: Icons.block_outlined,
+                  icon: AppIcons.block,
                   title: 'Block pop-ups in web player',
                   subtitle: 'Stops ads from opening new pages or redirects',
                   value: s.embedBlockPopups,
@@ -155,7 +157,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
               title: 'Video',
               children: [
                 SettingsChoiceTile<String>(
-                  icon: Icons.high_quality_outlined,
+                  icon: AppIcons.quality,
                   title: 'Default quality',
                   value: s.defaultQuality,
                   options: [
@@ -165,7 +167,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                       s.saveSetting(SettingKeys.defaultQuality, v),
                 ),
                 SettingsChoiceTile<String>(
-                  icon: Icons.translate_rounded,
+                  icon: AppIcons.language,
                   title: 'Preferred audio language',
                   value: language,
                   options: [
@@ -180,7 +182,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                       s.saveSetting(SettingKeys.preferredLanguage, v),
                 ),
                 SettingsChoiceTile<double>(
-                  icon: Icons.speed_rounded,
+                  icon: AppIcons.speed,
                   title: 'Default playback speed',
                   value: _speeds.contains(s.defaultPlaybackSpeed)
                       ? s.defaultPlaybackSpeed
@@ -193,7 +195,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                       s.saveSetting(SettingKeys.defaultPlaybackSpeed, v),
                 ),
                 SettingsSegmentedTile<int>(
-                  icon: Icons.fast_forward_outlined,
+                  icon: AppIcons.seekForward,
                   title: 'Seek duration',
                   subtitle: 'Double-tap, arrow keys and skip buttons',
                   value: const [5, 10, 15, 30].contains(s.seekDuration)
@@ -208,14 +210,14 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                   onChanged: (v) => s.saveSetting(SettingKeys.seekDuration, v),
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.skip_next_outlined,
+                  icon: AppIcons.next,
                   title: 'Autoplay next episode',
                   subtitle: 'Start the next episode when one ends',
                   value: s.isAutoPlayNext,
                   onChanged: (v) => s.saveSetting(SettingKeys.autoPlayNext, v),
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.history_rounded,
+                  icon: AppIcons.history,
                   title: 'Resume where you left off',
                   subtitle: 'Continue from your last watched position',
                   value: s.resumePlayback,
@@ -223,7 +225,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                       s.saveSetting(SettingKeys.resumePlayback, v),
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.light_mode_outlined,
+                  icon: AppIcons.sun,
                   title: 'Keep screen on',
                   subtitle: 'Prevent the screen from sleeping while playing',
                   value: s.keepScreenOn,
@@ -235,7 +237,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
               title: 'Subtitles',
               children: [
                 SettingsSwitchTile(
-                  icon: Icons.closed_caption_outlined,
+                  icon: AppIcons.captions,
                   title: 'Show subtitles',
                   subtitle: 'Turn subtitles on automatically when available',
                   value: s.subtitlesEnabled,
@@ -243,7 +245,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                       s.saveSetting(SettingKeys.subtitlesEnabled, v),
                 ),
                 SettingsSliderTile(
-                  icon: Icons.format_size_rounded,
+                  icon: AppIcons.textSize,
                   title: 'Subtitle size',
                   value: s.subtitleFontSize,
                   min: 12,
@@ -258,7 +260,7 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
                   ),
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.subtitles_outlined,
+                  icon: AppIcons.captions,
                   title: 'Subtitle background',
                   subtitle: 'Dark box behind the text for readability',
                   value: s.subtitleBackground,

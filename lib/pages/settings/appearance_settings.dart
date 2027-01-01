@@ -7,7 +7,9 @@ import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
 import 'package:moviedex/providers/theme_provider.dart';
 import 'package:moviedex/services/settings_service.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/orientation.dart';
+import 'package:moviedex/widgets/glass.dart';
 import 'package:provider/provider.dart';
 
 class AppearanceSettings extends StatelessWidget {
@@ -17,12 +19,12 @@ class AppearanceSettings extends StatelessWidget {
     SettingsOption('Inter', 'Inter (Default)'),
     SettingsOption('Roboto', 'Roboto'),
     SettingsOption('Poppins', 'Poppins'),
-    SettingsOption('Open Sans', 'Open Sans'),
     SettingsOption('Lato', 'Lato'),
     SettingsOption('Montserrat', 'Montserrat'),
   ];
 
   static const _accentColors = <Color>[
+    ThemeProvider.defaultAccent,
     Colors.blue,
     Colors.red,
     Colors.green,
@@ -36,9 +38,9 @@ class AppearanceSettings extends StatelessWidget {
   ];
 
   static const _tabs = [
-    SettingsOption(0, 'Movies'),
-    SettingsOption(1, 'TV Shows'),
-    SettingsOption(2, 'Downloads'),
+    SettingsOption(0, 'Home'),
+    SettingsOption(1, 'Library'),
+    SettingsOption(2, 'Discover'),
     SettingsOption(3, 'Profile'),
   ];
 
@@ -138,7 +140,7 @@ class AppearanceSettings extends StatelessWidget {
                         ),
                         selected: themeProvider.fontFamily == font.value,
                         trailing: themeProvider.fontFamily == font.value
-                            ? Icon(Icons.check_rounded,
+                            ? Icon(AppIcons.check,
                                 color: Theme.of(ctx).colorScheme.primary)
                             : null,
                         onTap: () {
@@ -174,14 +176,14 @@ class AppearanceSettings extends StatelessWidget {
             title: 'Theme',
             children: [
               SettingsSwitchTile(
-                icon: Icons.dark_mode_outlined,
+                icon: AppIcons.moon,
                 title: 'AMOLED dark mode',
                 subtitle: 'Pure black background for OLED displays',
                 value: themeProvider.amoledMode,
                 onChanged: themeProvider.setAmoledMode,
               ),
               SettingsTile(
-                icon: Icons.palette_outlined,
+                icon: AppIcons.palette,
                 title: 'Accent colour',
                 subtitle: 'Used for buttons, highlights and icons',
                 trailing: Container(
@@ -196,11 +198,28 @@ class AppearanceSettings extends StatelessWidget {
                 onTap: () => _showColorPicker(context),
               ),
               SettingsTile(
-                icon: Icons.font_download_outlined,
+                icon: AppIcons.text,
                 title: 'Font',
                 subtitle: fontLabel,
-                trailing: const Icon(Icons.chevron_right_rounded),
+                trailing: const Icon(AppIcons.chevronRight, size: 18),
                 onTap: () => _showFontSelector(context),
+              ),
+            ],
+          ),
+          SettingsGroup(
+            title: 'Liquid glass',
+            footer: 'Soft and Solid are lighter on older devices.',
+            children: [
+              SettingsSegmentedTile<GlassStrength>(
+                icon: AppIcons.glass,
+                title: 'Glass effect',
+                value: settings.glassStrength,
+                options: [
+                  for (final s in GlassStrength.values)
+                    SettingsOption(s, s.label),
+                ],
+                onChanged: (s) =>
+                    settings.saveSetting(SettingKeys.glassStrength, s.value),
               ),
             ],
           ),
@@ -208,7 +227,7 @@ class AppearanceSettings extends StatelessWidget {
             title: 'Display',
             children: [
               SettingsSliderTile(
-                icon: Icons.text_fields_rounded,
+                icon: AppIcons.textSize,
                 title: 'Text size',
                 value: settings.textScale,
                 min: 0.85,
@@ -230,7 +249,7 @@ class AppearanceSettings extends StatelessWidget {
                 ),
               ),
               SettingsSwitchTile(
-                icon: Icons.animation_rounded,
+                icon: AppIcons.motion,
                 title: 'Reduce motion',
                 subtitle: 'Turn off non-essential animations',
                 value: settings.reduceMotion,
@@ -238,7 +257,7 @@ class AppearanceSettings extends StatelessWidget {
                     settings.saveSetting(SettingKeys.reduceMotion, v),
               ),
               SettingsSwitchTile(
-                icon: Icons.screen_lock_portrait_outlined,
+                icon: AppIcons.rotateLock,
                 title: 'Lock portrait on phones',
                 subtitle: 'Tablets and desktops can always rotate',
                 value: settings.lockPortraitOnPhones,
@@ -249,7 +268,7 @@ class AppearanceSettings extends StatelessWidget {
                 },
               ),
               SettingsChoiceTile<int>(
-                icon: Icons.home_outlined,
+                icon: AppIcons.home,
                 title: 'Start-up tab',
                 value: settings.startupTab,
                 options: _tabs,
@@ -293,7 +312,10 @@ class _ColorDot extends StatelessWidget {
           ),
         ),
         child: selected
-            ? const Icon(Icons.check_rounded, color: Colors.white)
+            ? Icon(AppIcons.check,
+                color: color.computeLuminance() > 0.3
+                    ? Colors.black87
+                    : Colors.white)
             : null,
       ),
     );

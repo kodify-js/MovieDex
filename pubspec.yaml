@@ -32,7 +32,7 @@ dependencies:
   http: ^1.3.0
   flutter_debouncer: 2.0.0
   video_player_web_hls: ^1.3.0
-  video_player: ^2.10.0
+  video_player: ^2.14.1
   video_player_win: ^3.1.1
   flutter_animated_icons: ^1.0.1
   hive: ^2.2.3
@@ -85,7 +85,7 @@ dependencies:
 dependency_overrides:
   flutter_web_auth_2: ^4.1.0 
   lottie: ^3.3.1
-  video_player_android: ^2.8.2
+  video_player_android: ^2.12.2
   
 dev_dependencies:
   flutter_test:
@@ -99,12 +99,16 @@ flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
   image_path: "assets/images/icon.png"
+  adaptive_icon_background: "#111113"
+  adaptive_icon_foreground: "assets/images/icon-foreground.png"
+  adaptive_icon_monochrome: "assets/images/icon-foreground.png"
+  remove_alpha_ios: true
   min_sdk_android: 23  # Update this to match new minSdkVersion
   web:
     generate: true
     image_path: "assets/images/icon.png"
-    background_color: "#0A0A0A"
-    theme_color: "#0A0A0A"
+    background_color: "#111113"
+    theme_color: "#111113"
   windows:
     generate: true
     image_path: "assets/images/icon.png"

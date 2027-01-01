@@ -25,8 +25,11 @@ class PlaybackLauncher {
     String? airDate,
     ContentStore? storage,
     String? title,
+    bool resumeFromProgress = false,
   }) async {
-    var mode = SettingsService.instance.playerMode;
+    var mode = resumeFromProgress
+        ? PlayerMode.native
+        : SettingsService.instance.playerMode;
     if (mode == PlayerMode.ask) {
       final chosen = await _askPlayer(context);
       if (chosen == null || !context.mounted) return;
@@ -46,6 +49,7 @@ class PlaybackLauncher {
         airDate: airDate,
         title: title ?? data.title,
         storage: storage,
+        resumeFromProgress: resumeFromProgress,
       ),
     ));
   }
@@ -60,8 +64,10 @@ class PlaybackLauncher {
     String? serverId,
   }) async {
     if (!EmbedPlayerPage.isSupported) {
-      final url =
-          EmbedPlayerPage.buildUrl(data, season: season, episode: episode);
+      final url = EmbedPlayerPage.buildUrl(data,
+          season: season,
+          episode: episode,
+          accent: Theme.of(context).colorScheme.primary);
       final ok = await EmbedPlayerPage.openExternally(url);
       if (!ok && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -125,7 +131,8 @@ class PlaybackLauncher {
                     controlAffinity: ListTileControlAffinity.leading,
                     title: const Text('Remember my choice'),
                     subtitle: const Text('Change it later in Settings'),
-                    onChanged: (v) => setSheetState(() => remember = v ?? false),
+                    onChanged: (v) =>
+                        setSheetState(() => remember = v ?? false),
                   ),
                   const SizedBox(height: 8),
                 ],

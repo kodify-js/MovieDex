@@ -8,8 +8,8 @@ class Skeleton extends StatelessWidget {
   final Widget child;
   const Skeleton({super.key, required this.child});
 
-  static final Color base = Colors.grey[900]!;
-  static final Color highlight = Colors.grey[800]!;
+  static final Color base = const Color(0xFF18181B);
+  static final Color highlight = const Color(0xFF26262A);
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +28,7 @@ class SkeletonBox extends StatelessWidget {
   final double? width;
   final double? height;
   final double radius;
-  const SkeletonBox({super.key, this.width, this.height, this.radius = 12});
+  const SkeletonBox({super.key, this.width, this.height, this.radius = 20});
 
   @override
   Widget build(BuildContext context) {
@@ -60,7 +60,7 @@ class PosterRowSkeleton extends StatelessWidget {
         children: [
           if (showTitle)
             Padding(
-              padding: EdgeInsets.fromLTRB(pad, 16, pad, 12),
+              padding: EdgeInsets.fromLTRB(pad, 24, pad, 12),
               child: const SkeletonBox(width: 160, height: 20, radius: 6),
             ),
           SizedBox(
@@ -88,13 +88,19 @@ class PosterRowSkeleton extends StatelessWidget {
 /// Placeholder for the home carousel / hero banner.
 class HeroSkeleton extends StatelessWidget {
   final double height;
-  const HeroSkeleton({super.key, required this.height});
+  final bool fullBleed;
+  const HeroSkeleton(
+      {super.key, required this.height, this.fullBleed = false});
 
   @override
   Widget build(BuildContext context) {
     final pad = Responsive.pagePadding(context);
-    return SizedBox(
+    return Container(
       height: height,
+      margin: EdgeInsets.symmetric(horizontal: fullBleed ? 0 : pad),
+      clipBehavior: Clip.antiAlias,
+      decoration:
+          BoxDecoration(borderRadius: BorderRadius.circular(fullBleed ? 0 : 14)),
       child: Skeleton(
         child: Stack(
           fit: StackFit.expand,
@@ -116,9 +122,13 @@ class HeroSkeleton extends StatelessWidget {
                   const SizedBox(height: 20),
                   const Row(
                     children: [
-                      SkeletonBox(width: 130, height: 44, radius: 8),
+                      Flexible(
+                        child: SkeletonBox(width: 130, height: 44, radius: 8),
+                      ),
                       SizedBox(width: 12),
-                      SkeletonBox(width: 130, height: 44, radius: 8),
+                      Flexible(
+                        child: SkeletonBox(width: 130, height: 44, radius: 8),
+                      ),
                     ],
                   ),
                 ],

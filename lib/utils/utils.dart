@@ -32,6 +32,8 @@ enum ServerStatus {
 /// Image size configuration for TMDB API
 enum ImageSize {
   w342("w342"),    // Medium quality
+  w780("w780"),    // Large posters
+  w1280("w1280"),  // Large backdrops
   original("original"); // Full quality
   
   final String value;
@@ -79,6 +81,34 @@ final List<Map<String, dynamic>> tvGenres = [
   {"id": 10767, "name": "Talk"},
   {"id": 10768, "name": "War & Politics"},
   {"id": 37, "name": "Western"}
+];
+
+/// TMDB has no anime type: anime is Animation made in Japanese.
+const int animationGenreId = 16;
+const String animeLanguage = 'ja';
+
+/// Genres worth browsing within anime movies.
+const List<({int id, String name})> animeMovieGenres = [
+  (id: 28, name: 'Action'),
+  (id: 12, name: 'Adventure'),
+  (id: 35, name: 'Comedy'),
+  (id: 18, name: 'Drama'),
+  (id: 14, name: 'Fantasy'),
+  (id: 27, name: 'Horror'),
+  (id: 9648, name: 'Mystery'),
+  (id: 10749, name: 'Romance'),
+  (id: 878, name: 'Science Fiction'),
+];
+
+/// Genres worth browsing within anime series.
+const List<({int id, String name})> animeTvGenres = [
+  (id: 10759, name: 'Action & Adventure'),
+  (id: 35, name: 'Comedy'),
+  (id: 80, name: 'Crime'),
+  (id: 18, name: 'Drama'),
+  (id: 10751, name: 'Family'),
+  (id: 9648, name: 'Mystery'),
+  (id: 10765, name: 'Sci-Fi & Fantasy'),
 ];
 
 /// Constructs optimized image URL with WebP conversion and optional precaching

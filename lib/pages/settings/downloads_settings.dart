@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/pages/settings/settings_widgets.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/services/m3u8_downloader_service.dart';
 import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/utils/format_utils.dart';
@@ -151,24 +152,24 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
               title: 'Location',
               children: [
                 SettingsTile(
-                  icon: Icons.folder_outlined,
+                  icon: AppIcons.folder,
                   title: 'Download location',
                   subtitle: _path ?? 'Loading…',
                   trailing: IconButton(
                     tooltip: 'Choose folder',
-                    icon: const Icon(Icons.folder_open_rounded),
+                    icon: const Icon(AppIcons.folderOpen),
                     onPressed: _pickFolder,
                   ),
                   onTap: _pickFolder,
                 ),
                 SettingsTile(
-                  icon: Icons.restart_alt_rounded,
+                  icon: AppIcons.reset,
                   title: 'Reset to default',
                   subtitle: 'Use the standard Downloads folder',
                   onTap: _resetFolder,
                 ),
                 SettingsTile(
-                  icon: Icons.phone_android_rounded,
+                  icon: AppIcons.phone,
                   title: 'Use app storage',
                   subtitle: 'No permission needed; removed when the app is '
                       'uninstalled',
@@ -180,7 +181,7 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
               title: 'Behaviour',
               children: [
                 SettingsSwitchTile(
-                  icon: Icons.wifi_rounded,
+                  icon: AppIcons.wifi,
                   title: 'Download over Wi-Fi only',
                   subtitle: 'Avoid using mobile data for downloads',
                   value: s.downloadWifiOnly,
@@ -188,7 +189,7 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
                       s.saveSetting(SettingKeys.downloadWifiOnly, v),
                 ),
                 SettingsChoiceTile<String>(
-                  icon: Icons.high_quality_outlined,
+                  icon: AppIcons.quality,
                   title: 'Download quality',
                   value: s.downloadQuality,
                   options: const [
@@ -200,7 +201,7 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
                       s.saveSetting(SettingKeys.downloadQuality, v),
                 ),
                 SettingsSliderTile(
-                  icon: Icons.call_split_rounded,
+                  icon: AppIcons.split,
                   title: 'Parallel connections',
                   subtitle: 'More is faster but uses more bandwidth',
                   value: s.parallelSegments.toDouble(),
@@ -212,7 +213,7 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
                       s.saveSetting(SettingKeys.parallelSegments, v.round()),
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.notifications_outlined,
+                  icon: AppIcons.bell,
                   title: 'Download notifications',
                   subtitle: 'Show progress and completion notifications',
                   value: s.downloadNotifications,
@@ -225,7 +226,7 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
               title: 'Storage',
               children: [
                 SettingsTile(
-                  icon: Icons.storage_rounded,
+                  icon: AppIcons.storage,
                   title: 'Storage used',
                   subtitle:
                       '${FormatUtils.formatBytes(_downloads.totalDownloadedBytes)}'
@@ -239,13 +240,13 @@ class _DownloadsSettingsState extends State<DownloadsSettings> {
                       : null,
                 ),
                 SettingsTile(
-                  icon: Icons.cleaning_services_outlined,
+                  icon: AppIcons.clean,
                   title: 'Clear temporary download data',
                   subtitle: 'Removes partial files from cancelled downloads',
                   onTap: _busy ? null : _clearTemp,
                 ),
                 SettingsTile(
-                  icon: Icons.delete_sweep_outlined,
+                  icon: AppIcons.delete,
                   title: 'Delete all downloads',
                   destructive: true,
                   onTap: _busy || count == 0 ? null : _deleteAll,

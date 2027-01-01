@@ -2,40 +2,83 @@ import 'package:flutter/material.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
 import 'package:moviedex/api/models/list_item_model.dart';
 import 'package:moviedex/pages/info_page.dart';
+import 'package:moviedex/pages/settings/manage_titles_page.dart';
 import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/widgets/ambient.dart';
 import 'package:moviedex/widgets/motion.dart';
+import 'package:moviedex/widgets/page_header.dart';
 import 'package:moviedex/widgets/poster_card.dart';
+import 'package:moviedex/widgets/saved_title_options.dart';
 
-/// Full-page responsive poster grid used by "My List" and "Watch History".
-/// Reloads [loadItems] when coming back from the info page.
-class PosterGridPage extends StatefulWidget {
+/// Full page around a [PosterGridView].
+class PosterGridPage extends StatelessWidget {
   final String title;
+  final Widget child;
+  const PosterGridPage({super.key, required this.title, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return AmbientScaffold(
+      body: Column(
+        children: [
+          PageHeader(title: title, back: true),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
+/// Responsive poster grid used by "My List" and "Watch History". Reloads
+/// [loadItems] when [listenable] fires and when coming back from a title.
+class PosterGridView extends StatefulWidget {
+  final Listenable? listenable;
   final List<ListItem> Function() loadItems;
   final IconData emptyIcon;
   final String emptyText;
   final String heroScope;
 
-  const PosterGridPage({
+  /// The list the titles can be removed from.
+  final SavedTitles list;
+
+  const PosterGridView({
     super.key,
-    required this.title,
+    this.listenable,
     required this.loadItems,
     required this.emptyIcon,
     required this.emptyText,
     required this.heroScope,
+    required this.list,
   });
 
   @override
-  State<PosterGridPage> createState() => _PosterGridPageState();
+  State<PosterGridView> createState() => _PosterGridViewState();
 }
 
-class _PosterGridPageState extends State<PosterGridPage> {
+class _PosterGridViewState extends State<PosterGridView> {
   late List<ListItem> _items = _load();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listenable?.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    widget.listenable?.removeListener(_reload);
+    super.dispose();
+  }
+
+  void _reload() {
+    if (mounted) setState(() => _items = _load());
+  }
 
   List<ListItem> _load() {
     try {
       return widget.loadItems();
     } catch (e) {
-      debugPrint('PosterGridPage: failed to load items: $e');
+      debugPrint('PosterGridView: failed to load items: $e');
       return const [];
     }
   }
@@ -58,36 +101,10 @@ class _PosterGridPageState extends State<PosterGridPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: _items.isEmpty ? _buildEmpty() : _buildGrid(),
-    );
-  }
-
-  Widget _buildEmpty() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: FadeInUp(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(widget.emptyIcon,
-                  size: 64, color: Colors.white.withValues(alpha: 0.5)),
-              const SizedBox(height: 16),
-              Text(
-                widget.emptyText,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.7),
-                  fontSize: 16,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    if (_items.isEmpty) {
+      return StatusView(icon: widget.emptyIcon, title: widget.emptyText);
+    }
+    return _buildGrid();
   }
 
   Widget _buildGrid() {
@@ -98,8 +115,8 @@ class _PosterGridPageState extends State<PosterGridPage> {
       child: CustomScrollView(
         slivers: [
           SliverMaxWidth(
-            top: 16,
-            bottom: 24,
+            top: 4,
+            bottom: MediaQuery.paddingOf(context).bottom + 24,
             sliver: SliverLayoutBuilder(
               builder: (context, constraints) {
                 final columns =
@@ -121,6 +138,8 @@ class _PosterGridPageState extends State<PosterGridPage> {
                             width: extent,
                             title: item.title,
                             onTap: () => _open(item, tag),
+                            onMore: () => showSavedTitleOptions(
+                                this.context, widget.list, item),
                           ),
                         );
                       },

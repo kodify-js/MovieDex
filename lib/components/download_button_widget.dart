@@ -4,8 +4,11 @@ import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/pages/local_player_page.dart';
 import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/services/m3u8_downloader_service.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/format_utils.dart';
 import 'package:moviedex/utils/utils.dart';
+import 'package:moviedex/widgets/auth_layout.dart';
+import 'package:moviedex/widgets/glass.dart';
 
 /// Large download button used on the desktop/tablet info page layout.
 class DownloadButtonWidget extends StatelessWidget {
@@ -13,11 +16,15 @@ class DownloadButtonWidget extends StatelessWidget {
   final Future<void> Function() onDownloadStarted;
   final bool isLoadingStream;
 
+  /// Fill the available width instead of hugging the label.
+  final bool expand;
+
   const DownloadButtonWidget({
     super.key,
     required this.data,
     required this.onDownloadStarted,
     required this.isLoadingStream,
+    this.expand = true,
   });
 
   bool get _isTv => data.type == ContentType.tv.value;
@@ -28,17 +35,20 @@ class DownloadButtonWidget extends StatelessWidget {
       listenable: Listenable.merge(
           [DownloadsProvider.instance, DownloadsManager.instance]),
       builder: (context, _) {
-        final progress = DownloadsProvider.instance.getDownloadProgress(data.id);
+        final progress =
+            DownloadsProvider.instance.getDownloadProgress(data.id);
         final Widget child;
         if (progress != null) {
-          child = _ProgressButton(progress: progress);
+          final button = _ProgressButton(progress: progress);
+          child = expand
+              ? button
+              : SizedBox(
+                  key: const ValueKey('progress'), width: 280, child: button);
         } else if (!_isTv && DownloadsManager.instance.hasDownload(data.id)) {
-          child = _filled(
-            context,
+          child = _button(
             key: const ValueKey('downloaded'),
-            icon: Icons.play_circle_outline,
+            icon: AppIcons.playCircle,
             label: 'Play download',
-            color: Theme.of(context).colorScheme.primary,
             onPressed: () {
               final item = DownloadsManager.instance.getDownload(data.id);
               if (item != null) {
@@ -48,10 +58,9 @@ class DownloadButtonWidget extends StatelessWidget {
             },
           );
         } else {
-          child = _filled(
-            context,
+          child = _button(
             key: const ValueKey('initial'),
-            icon: Icons.download,
+            icon: AppIcons.download,
             label: _isTv ? 'Download episodes' : 'Download',
             loading: isLoadingStream,
             onPressed: isLoadingStream ? null : () => onDownloadStarted(),
@@ -65,54 +74,20 @@ class DownloadButtonWidget extends StatelessWidget {
     );
   }
 
-  Widget _filled(
-    BuildContext context, {
+  Widget _button({
     required Key key,
     required IconData icon,
     required String label,
     VoidCallback? onPressed,
-    Color? color,
     bool loading = false,
   }) {
-    return SizedBox(
+    return GlassButton(
       key: key,
-      width: double.infinity,
-      child: TextButton(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(
-          backgroundColor: color ?? Colors.grey[800],
-          disabledBackgroundColor: Colors.grey[850],
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          minimumSize: const Size(0, 48),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (loading)
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2, color: Colors.white),
-              )
-            else
-              Icon(icon, color: Colors.white),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-      ),
+      expand: expand,
+      icon: icon,
+      leading: loading ? const ButtonSpinner(color: Colors.white) : null,
+      label: label,
+      onPressed: onPressed,
     );
   }
 }
@@ -139,8 +114,8 @@ class _ProgressButton extends StatelessWidget {
       key: const ValueKey('progress'),
       height: 64,
       decoration: BoxDecoration(
-        color: Colors.grey[800],
-        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -202,7 +177,7 @@ class _ProgressButton extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: paused ? 'Resume' : 'Pause',
-                  icon: Icon(paused ? Icons.play_arrow : Icons.pause,
+                  icon: Icon(paused ? AppIcons.play : AppIcons.pause,
                       color: Colors.white),
                   onPressed: () => paused
                       ? downloader.resumeDownload(progress.key)
@@ -210,7 +185,7 @@ class _ProgressButton extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Cancel',
-                  icon: const Icon(Icons.close, color: Colors.white),
+                  icon: const Icon(AppIcons.close, color: Colors.white),
                   onPressed: () => _confirmCancel(context, progress.key),
                 ),
               ],
@@ -234,7 +209,7 @@ Future<void> _confirmCancel(BuildContext context, String key) async {
             child: const Text('No')),
         TextButton(
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Yes', style: TextStyle(color: Colors.red)),
+          child: const Text('Yes', style: TextStyle(color: Colors.redAccent)),
         ),
       ],
     ),

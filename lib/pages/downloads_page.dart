@@ -6,101 +6,149 @@ import 'package:moviedex/pages/local_player_page.dart';
 import 'package:moviedex/providers/downloads_provider.dart';
 import 'package:moviedex/services/m3u8_downloader_service.dart';
 import 'package:moviedex/utils/format_utils.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/responsive.dart';
+import 'package:moviedex/widgets/ambient.dart';
+import 'package:moviedex/widgets/glass.dart';
+import 'package:moviedex/widgets/page_header.dart';
 
-/// Lists running, paused and completed downloads.
+/// Downloads as a page of its own (opened from Profile, Details...).
 class DownloadsPage extends StatelessWidget {
-  /// True when shown as a tab (no back button).
-  final bool embedded;
-
-  const DownloadsPage({super.key, this.embedded = false});
+  const DownloadsPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Downloads'),
-        automaticallyImplyLeading: !embedded,
-        backgroundColor: Colors.transparent,
-        actions: [
-          ListenableBuilder(
-            listenable: DownloadsManager.instance,
-            builder: (context, _) {
-              final hasItems = DownloadsManager.instance.getDownloads().isNotEmpty;
-              return PopupMenuButton<String>(
-                onSelected: (value) => _onMenu(context, value),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-                  if (hasItems)
-                    const PopupMenuItem(
-                      value: 'delete_all',
-                      child: Text('Delete all downloads'),
-                    ),
-                ],
-              );
-            },
-          ),
+    return const AmbientScaffold(
+      body: Column(
+        children: [
+          PageHeader(
+              title: 'Downloads', back: true, actions: [DownloadsMenu()]),
+          Expanded(child: DownloadsView()),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: Listenable.merge(
-            [DownloadsProvider.instance, DownloadsManager.instance]),
-        builder: (context, _) {
-          final jobs = DownloadsProvider.instance.downloads
-            ..sort((a, b) => _rank(a).compareTo(_rank(b)));
-          final grouped = DownloadsManager.instance.getGroupedDownloads();
+    );
+  }
+}
 
-          if (jobs.isEmpty && grouped.isEmpty) return const _EmptyState();
+/// Refresh / delete all menu.
+class DownloadsMenu extends StatelessWidget {
+  const DownloadsMenu({super.key});
 
-          final padding = Responsive.pagePadding(context);
-          return RefreshIndicator(
-            onRefresh: () => DownloadsManager.instance.pruneMissingFiles(),
-            child: MaxWidthBox(
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  if (jobs.isNotEmpty) ...[
-                    _header(context, 'In progress', padding),
-                    SliverPadding(
-                      padding: EdgeInsets.symmetric(horizontal: padding),
-                      sliver: SliverList.separated(
-                        itemCount: jobs.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (context, i) => _ActiveDownloadTile(
-                          key: ValueKey(jobs[i].key),
-                          progress: jobs[i],
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (grouped.isNotEmpty) ...[
-                    _header(
-                      context,
-                      'Downloaded  •  ${FormatUtils.formatBytes(DownloadsManager.instance.totalDownloadedBytes)}',
-                      padding,
-                    ),
-                    SliverPadding(
-                      padding: EdgeInsets.symmetric(horizontal: padding),
-                      sliver: SliverList.separated(
-                        itemCount: grouped.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (context, i) {
-                          final items = grouped.values.elementAt(i);
-                          return _CompletedGroupTile(
-                            key: ValueKey(grouped.keys.elementAt(i)),
-                            items: items,
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                  const SliverToBoxAdapter(child: SizedBox(height: 32)),
-                ],
-              ),
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: DownloadsManager.instance,
+      builder: (context, _) {
+        final hasItems = DownloadsManager.instance.getDownloads().isNotEmpty;
+        return Glass(
+          radius: 24,
+          child: SizedBox.square(
+            dimension: 48,
+            child: PopupMenuButton<String>(
+              tooltip: 'Download options',
+              icon: const Icon(AppIcons.more, color: Colors.white),
+              onSelected: (value) => _onMenu(context, value),
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
+                if (hasItems)
+                  const PopupMenuItem(
+                    value: 'delete_all',
+                    child: Text('Delete all downloads'),
+                  ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _onMenu(BuildContext context, String value) async {
+    switch (value) {
+      case 'refresh':
+        final removed = await DownloadsManager.instance.pruneMissingFiles();
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(removed > 0
+                  ? 'Removed $removed missing file(s) from the list'
+                  : 'Downloads are up to date')));
+        }
+        break;
+      case 'delete_all':
+        final ok = await _confirm(context, 'Delete all downloads?',
+            'All downloaded files will be permanently deleted.');
+        if (ok) await DownloadsManager.instance.removeAllDownloads();
+        break;
+    }
+  }
+}
+
+/// Lists running, paused and completed downloads.
+class DownloadsView extends StatelessWidget {
+  const DownloadsView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(
+          [DownloadsProvider.instance, DownloadsManager.instance]),
+      builder: (context, _) {
+        final jobs = DownloadsProvider.instance.downloads
+          ..sort((a, b) => _rank(a).compareTo(_rank(b)));
+        final grouped = DownloadsManager.instance.getGroupedDownloads();
+
+        if (jobs.isEmpty && grouped.isEmpty) return const _EmptyState();
+
+        final padding = Responsive.pagePadding(context);
+        return RefreshIndicator(
+          onRefresh: () => DownloadsManager.instance.pruneMissingFiles(),
+          child: MaxWidthBox(
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                if (jobs.isNotEmpty) ...[
+                  _header(context, 'In progress', padding),
+                  SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: padding),
+                    sliver: SliverList.separated(
+                      itemCount: jobs.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (context, i) => _ActiveDownloadTile(
+                        key: ValueKey(jobs[i].key),
+                        progress: jobs[i],
+                      ),
+                    ),
+                  ),
+                ],
+                if (grouped.isNotEmpty) ...[
+                  _header(
+                    context,
+                    'Downloaded  •  ${FormatUtils.formatBytes(DownloadsManager.instance.totalDownloadedBytes)}',
+                    padding,
+                  ),
+                  SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: padding),
+                    sliver: SliverList.separated(
+                      itemCount: grouped.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (context, i) {
+                        final items = grouped.values.elementAt(i);
+                        return _CompletedGroupTile(
+                          key: ValueKey(grouped.keys.elementAt(i)),
+                          items: items,
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                SliverToBoxAdapter(
+                    child: SizedBox(
+                        height: MediaQuery.paddingOf(context).bottom + 24)),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -125,23 +173,6 @@ class DownloadsPage extends StatelessWidget {
       ),
     );
   }
-
-  Future<void> _onMenu(BuildContext context, String value) async {
-    switch (value) {
-      case 'refresh':
-        final removed = await DownloadsManager.instance.pruneMissingFiles();
-        if (context.mounted && removed > 0) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text('Removed $removed missing file(s) from the list')));
-        }
-        break;
-      case 'delete_all':
-        final ok = await _confirm(context, 'Delete all downloads?',
-            'All downloaded files will be permanently deleted.');
-        if (ok) await DownloadsManager.instance.removeAllDownloads();
-        break;
-    }
-  }
 }
 
 Future<bool> _confirm(BuildContext context, String title, String body) async {
@@ -155,7 +186,9 @@ Future<bool> _confirm(BuildContext context, String title, String body) async {
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('Cancel')),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error,
+                  foregroundColor: Theme.of(ctx).colorScheme.onError),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Delete'),
             ),
@@ -170,27 +203,10 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.download_for_offline_outlined,
-                size: 72, color: Colors.white.withValues(alpha: 0.4)),
-            const SizedBox(height: 16),
-            const Text('No downloads yet',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            Text(
-              'Movies and episodes you download will appear here and can be '
-              'watched offline.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.6)),
-            ),
-          ],
-        ),
-      ),
+    return const StatusView(
+      icon: AppIcons.download,
+      title: 'No downloads yet',
+      message: 'Videos you download appear here and play without internet.',
     );
   }
 }
@@ -202,17 +218,17 @@ class _Poster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(14),
       child: SizedBox(
         width: 56,
         height: 84,
         child: url.isEmpty
-            ? Container(color: Colors.white10, child: const Icon(Icons.movie))
+            ? Container(color: Colors.white10, child: const Icon(AppIcons.film))
             : CachedNetworkImage(
                 imageUrl: url,
                 fit: BoxFit.cover,
-                errorWidget: (_, __, ___) =>
-                    Container(color: Colors.white10, child: const Icon(Icons.movie)),
+                errorWidget: (_, __, ___) => Container(
+                    color: Colors.white10, child: const Icon(AppIcons.film)),
                 placeholder: (_, __) => Container(color: Colors.white10),
               ),
       ),
@@ -301,18 +317,19 @@ class _ActiveDownloadTile extends StatelessWidget {
             if (canResume)
               IconButton(
                 tooltip: progress.isFailed ? 'Retry' : 'Resume',
-                icon: Icon(progress.isFailed ? Icons.refresh : Icons.play_arrow),
+                icon:
+                    Icon(progress.isFailed ? AppIcons.refresh : AppIcons.play),
                 onPressed: () => downloader.resumeDownload(progress.key),
               )
             else
               IconButton(
                 tooltip: 'Pause',
-                icon: const Icon(Icons.pause),
+                icon: const Icon(AppIcons.pause),
                 onPressed: () => downloader.pauseDownload(progress.key),
               ),
             IconButton(
               tooltip: 'Cancel',
-              icon: const Icon(Icons.close),
+              icon: const Icon(AppIcons.close),
               onPressed: () async {
                 final ok = await _confirm(context, 'Cancel download?',
                     'The partially downloaded data will be deleted.');
@@ -374,17 +391,20 @@ class _ItemRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final title = item.isEpisode ? '${item.title} ${item.episodeLabel}' : item.title;
+    final title =
+        item.isEpisode ? '${item.title} ${item.episodeLabel}' : item.title;
     final details = [
-      if (item.quality.isNotEmpty && item.quality != 'Auto') '${item.quality}p',
+      if (item.quality.isNotEmpty && item.quality != 'Auto')
+        FormatUtils.formatQuality(item.quality),
       if (item.fileSize > 0) FormatUtils.formatBytes(item.fileSize),
     ].join('  •  ');
 
     return InkWell(
-      onTap: () => openDownloadedFile(context, path: item.filePath, title: title),
+      onTap: () =>
+          openDownloadedFile(context, path: item.filePath, title: title),
       child: Padding(
-        padding: EdgeInsets.symmetric(
-            horizontal: 12, vertical: showPoster ? 12 : 6),
+        padding:
+            EdgeInsets.symmetric(horizontal: 12, vertical: showPoster ? 12 : 6),
         child: Row(
           children: [
             if (showPoster) ...[
@@ -410,18 +430,21 @@ class _ItemRow extends StatelessWidget {
             ),
             IconButton(
               tooltip: 'Play',
-              icon: const Icon(Icons.play_circle_outline),
-              onPressed: () =>
-                  openDownloadedFile(context, path: item.filePath, title: title),
+              icon: const Icon(AppIcons.playCircle),
+              onPressed: () => openDownloadedFile(context,
+                  path: item.filePath, title: title),
             ),
             PopupMenuButton<String>(
+              tooltip: 'More options',
+              icon: const Icon(AppIcons.more),
               onSelected: (value) async {
                 if (value == 'open') {
                   await openWithSystemPlayer(context, item.filePath);
                 } else if (value == 'delete') {
                   final ok = await _confirm(
                       context, 'Delete download?', '"$title" will be deleted.');
-                  if (ok) await DownloadsManager.instance.removeDownloadItem(item);
+                  if (ok)
+                    await DownloadsManager.instance.removeDownloadItem(item);
                 }
               },
               itemBuilder: (_) => const [

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:moviedex/models/downloads_manager.dart';
 import 'package:moviedex/pages/downloads_page.dart';
 import 'package:moviedex/providers/downloads_provider.dart';
+import 'package:moviedex/utils/app_icons.dart';
 import 'package:moviedex/utils/format_utils.dart';
 
 /// Compact downloads summary card (used on the profile page).
@@ -31,16 +32,18 @@ class DownloadsList extends StatelessWidget {
           margin: EdgeInsets.zero,
           clipBehavior: Clip.antiAlias,
           child: ListTile(
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
             leading: CircleAvatar(
               backgroundColor:
                   Theme.of(context).colorScheme.primary.withValues(alpha: 0.2),
-              child: Icon(Icons.download_rounded,
+              child: Icon(AppIcons.downloadFill,
                   color: Theme.of(context).colorScheme.primary),
             ),
             title: const Text('Downloads',
                 style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text(subtitle),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: const Icon(AppIcons.chevronRight, size: 18),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const DownloadsPage()),
             ),

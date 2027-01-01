@@ -22,13 +22,17 @@ class ListItemAdapter extends TypeAdapter<ListItem> {
       poster: fields[2] as String,
       type: fields[3] as String,
       addedAt: fields[4] as DateTime,
+      season: fields[5] as int?,
+      episode: fields[6] as int?,
+      positionMs: fields[7] as int?,
+      durationMs: fields[8] as int?,
     );
   }
 
   @override
   void write(BinaryWriter writer, ListItem obj) {
     writer
-      ..writeByte(5)
+      ..writeByte(9)
       ..writeByte(0)
       ..write(obj.contentId)
       ..writeByte(1)
@@ -38,7 +42,15 @@ class ListItemAdapter extends TypeAdapter<ListItem> {
       ..writeByte(3)
       ..write(obj.type)
       ..writeByte(4)
-      ..write(obj.addedAt);
+      ..write(obj.addedAt)
+      ..writeByte(5)
+      ..write(obj.season)
+      ..writeByte(6)
+      ..write(obj.episode)
+      ..writeByte(7)
+      ..write(obj.positionMs)
+      ..writeByte(8)
+      ..write(obj.durationMs);
   }
 
   @override

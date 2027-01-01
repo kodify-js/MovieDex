@@ -5,7 +5,9 @@ import 'package:moviedex/widgets/browse_view.dart';
 
 /// Movies tab.
 class Movie extends StatefulWidget {
-  const Movie({super.key});
+  /// Shows only anime.
+  final bool anime;
+  const Movie({super.key, this.anime = false});
   @override
   State<Movie> createState() => _MovieState();
 }
@@ -19,6 +21,10 @@ class _MovieState extends State<Movie> {
       () => api.getTrending(type: ContentType.movie.value, language: 'en'),
       ranked: true,
     ),
+    BrowseRow(
+      'Popular',
+      () => api.getPopular(type: ContentType.movie.value, language: 'en'),
+    ),
     for (final genre in movieGenres)
       BrowseRow(
         genre['name'] as String,
@@ -27,9 +33,36 @@ class _MovieState extends State<Movie> {
       ),
   ];
 
+  late final List<BrowseRow> _animeRows = [
+    BrowseRow(
+      'New anime movies',
+      () => api.getAnime(
+          type: ContentType.movie.value, chart: AnimeChart.airing),
+      ranked: true,
+    ),
+    BrowseRow(
+      'Top rated',
+      () => api.getAnime(
+          type: ContentType.movie.value, chart: AnimeChart.topRated),
+    ),
+    for (final genre in animeMovieGenres)
+      BrowseRow(
+        genre.name,
+        () => api.getAnime(type: ContentType.movie.value, genre: genre.id),
+      ),
+  ];
+
   @override
   Widget build(BuildContext context) {
+    if (widget.anime) {
+      return BrowseView(
+        key: const ValueKey('anime'),
+        fetchFeatured: () => api.getAnime(type: ContentType.movie.value),
+        rows: _animeRows,
+      );
+    }
     return BrowseView(
+      key: const ValueKey('all'),
       fetchFeatured: () =>
           api.getPopular(type: ContentType.movie.value, language: 'en'),
       rows: _rows,

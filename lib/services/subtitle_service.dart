@@ -1,6 +1,7 @@
 export 'subtitle_parser.dart' show SubtitleEntry;
 
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
@@ -48,16 +49,66 @@ class SubtitleService {
         subtitleContent = await _fetchSubtitleContent(url);
       }
 
-      // Improved format detection
-      if (_isVttFormat(subtitleContent)) {
-        return _parseVTT(subtitleContent);
-      } else {
-        return _parseSRT(subtitleContent);
-      }
+      return parse(subtitleContent);
     } catch (e) {
       debugPrint('Error loading subtitles: $e');
       return [];
     }
+  }
+
+  /// Parses SRT or WebVTT text, sorted by start time.
+  List<SubtitleEntry> parse(String content) {
+    final text = content
+        .replaceFirst('\uFEFF', '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
+    final entries = _isVttFormat(text) ? _parseVTT(text) : _parseSRT(text);
+    return entries..sort((a, b) => a.start.compareTo(b.start));
+  }
+
+  /// Subtitle file types [loadFile] understands.
+  static const fileExtensions = ['srt', 'vtt'];
+
+  /// Reads a subtitle file. Throws [FormatException] if it holds no subtitles.
+  Future<List<SubtitleEntry>> loadFile(String path) async {
+    final entries = parse(decode(await File(path).readAsBytes()));
+    if (entries.isEmpty) {
+      throw const FormatException('No subtitles found in this file');
+    }
+    return entries;
+  }
+
+  /// Subtitle files often are UTF-16 or Latin-1 rather than UTF-8.
+  static String decode(List<int> bytes) {
+    if (bytes.length >= 2) {
+      final little = bytes[0] == 0xFF && bytes[1] == 0xFE;
+      if (little || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
+        return String.fromCharCodes([
+          for (var i = 2; i + 1 < bytes.length; i += 2)
+            little
+                ? bytes[i] | bytes[i + 1] << 8
+                : bytes[i] << 8 | bytes[i + 1],
+        ]);
+      }
+    }
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      return latin1.decode(bytes);
+    }
+  }
+
+  /// Text to show at [position]; null between lines. A positive [delay] shows
+  /// subtitles later.
+  static String? textAt(List<SubtitleEntry> entries, Duration position,
+      [Duration delay = Duration.zero]) {
+    final at = position - delay;
+    final lines = [
+      for (final e in entries)
+        if (e.start <= at && at < e.end && e.text.trim().isNotEmpty)
+          e.text.trim(),
+    ];
+    return lines.isEmpty ? null : lines.join('\n');
   }
 
   // Helper to decode base64 content with fallback options

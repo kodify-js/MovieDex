@@ -17,6 +17,9 @@ abstract final class Motion {
   /// Emphasized accelerate: elements leaving the screen.
   static const Curve exit = Easing.emphasizedAccelerate;
 
+  /// Lively overshoot for glass surfaces and press feedback.
+  static const Curve spring = Cubic(0.3, 1.45, 0.45, 1);
+
   static bool reduced(BuildContext context) =>
       MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
@@ -47,7 +50,7 @@ class StaggeredEntrance extends StatelessWidget {
   });
 
   static const Duration _duration = Duration(milliseconds: 320);
-  static const Duration _delay = Duration(milliseconds: 45);
+  static const Duration _delay = Duration(milliseconds: 20);
 
   @override
   Widget build(BuildContext context) {
@@ -57,8 +60,8 @@ class StaggeredEntrance extends StatelessWidget {
     final position = index.clamp(0, 12);
     final animated = SlideAnimation(
       curve: Motion.enter,
-      verticalOffset: horizontal ? 0 : 24,
-      horizontalOffset: horizontal ? 32 : 0,
+      verticalOffset: horizontal ? 0 : 10,
+      horizontalOffset: horizontal ? 12 : 0,
       child: FadeInAnimation(curve: Motion.enter, child: child),
     );
 
@@ -92,7 +95,7 @@ class FadeInUp extends StatelessWidget {
     required this.child,
     this.duration = Motion.long,
     this.delay = Duration.zero,
-    this.offset = 16,
+    this.offset = 8,
   });
 
   @override
