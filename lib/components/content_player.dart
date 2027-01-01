@@ -142,6 +142,9 @@ class _ContentPlayerState extends State<ContentPlayer>
   Duration? _lastSavedPosition;
   bool _canSaveProgress = false;
   bool _hasStartedPlayback = false;
+
+  /// Don't start by itself once loaded: the web player took over meanwhile.
+  bool _holdPlayback = false;
   bool _historyRecorded = false;
   var _progress = 0.0;
   var _bufferingProgress = 0.0;
@@ -557,7 +560,9 @@ class _ContentPlayerState extends State<ContentPlayer>
           _duration = _controller!.value.duration;
           _position = _controller!.value.position;
           _controller!.addListener(_onControllerUpdate);
-          if (_appIsActive || SystemMediaPlayback.supported) {
+          if (_holdPlayback) {
+            _holdPlayback = false;
+          } else if (_appIsActive || SystemMediaPlayback.supported) {
             _controller!.play();
           } else {
             _resumeOnForeground = true;
@@ -1210,6 +1215,7 @@ class _ContentPlayerState extends State<ContentPlayer>
   void _useWebPlayer() {
     // The browser opens next to the app on some platforms, so stop here.
     unawaited(_controller?.pause());
+    _holdPlayback = !_isInitialized;
     WakelockPlus.disable();
     setState(() => _isSettingsVisible = false);
     widget.onUseWebPlayer!(

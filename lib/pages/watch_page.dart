@@ -68,8 +68,17 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   /// Applies until the first video has started.
   late Duration? _startAt = widget.startAt;
 
+  /// Server being asked for a stream.
+  String? _tryingServer;
+
   /// Another player is taking over this page's place.
   bool _switching = false;
+
+  void _showTrying(int index) {
+    if (mounted && index < servers.length) {
+      setState(() => _tryingServer = servers[index].name);
+    }
+  }
 
   void getStream() async {
     try {
@@ -83,6 +92,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         getStream();
         return;
       }
+      _showTrying(_providerIndex);
       final provider = contentProvider.providers[_providerIndex];
       _stream = await provider.getStream();
       if (!mounted) return;
@@ -225,6 +235,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
+    _tryingServer = null;
     try {
       await _loadContentProvider();
       if (!mounted) return;
@@ -305,6 +316,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     if (index < 0 || servers[index].status == ServerStatus.unavailable) {
       return false;
     }
+    _showTrying(index);
     try {
       final streams = await contentProvider.providers[index].getStream();
       if (!mounted) return false;
@@ -441,6 +453,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     }
     setState(() {
       isLoading = true;
+      _tryingServer = servers[index].name;
     });
     try {
       List<StreamClass> stream =
@@ -487,6 +500,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
     setState(() {
       isLoading = true;
+      _tryingServer = servers[index].name;
     });
 
     try {
@@ -549,6 +563,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     final season = isTv ? (currentSeasonNumber ?? 1) : null;
     final episode = isTv ? (currentEpisodeNumber ?? 1) : null;
     if (!EmbedPlayerPage.isSupported) {
+      final wasLoading = isLoading;
       final ok = await EmbedPlayerPage.openExternally(EmbedPlayerPage.buildUrl(
           widget.data,
           season: season,
@@ -559,6 +574,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open the browser')),
         );
+      } else if (wasLoading &&
+          mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? false)) {
+        // Or the video would start here too once it is found.
+        Navigator.of(context).pop();
       }
       return;
     }
@@ -587,12 +607,19 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       title: widget.data.title,
       subtitle: episode,
       unavailable: isError,
+      server: _tryingServer,
       onBack: () => Navigator.of(context).pop(),
       onRetry: _retry,
       actions: [
         OutlinedButton(
           onPressed: () => _openWebPlayer(_startAt),
-          child: const Text('Use web player'),
+          child: Text(
+            EmbedPlayerPage.isSupported
+                ? 'Use web player'
+                : 'Use web player in browser',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ],
     );

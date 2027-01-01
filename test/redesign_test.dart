@@ -382,6 +382,29 @@ void main() {
           (tester) async {
         var retried = false, unlocked = false;
         await _pump(
+            tester,
+            Scaffold(
+                body: PlayerWaitingView(
+              backdrop: '',
+              title: 'A fairly long film title that needs room',
+              server: 'Example server',
+              onBack: () {},
+              actions: [
+                OutlinedButton(
+                    onPressed: () {},
+                    child: const Text('Use web player in browser',
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+              ],
+            )),
+            size: size,
+            textScale: scale);
+        expect(find.text('Use web player in browser').hitTestable(),
+            findsOneWidget);
+        expect(
+            tester.getBottomLeft(find.text('Trying Example server')).dy,
+            lessThan(
+                tester.getTopLeft(find.byType(LinearProgressIndicator)).dy));
+        await _pump(
           tester,
           Scaffold(
             body: PlayerWaitingView(
@@ -503,6 +526,12 @@ void main() {
       size: const Size(844, 390),
     );
     expect(find.text('Some film'), findsOneWidget);
+    // Offered while still looking, not only once that has failed.
+    expect(find.text('Getting your video ready…'), findsOneWidget);
+    final web = find.textContaining('Use web player');
+    expect(web, findsOneWidget);
+    expect(tester.getCenter(web).dx, greaterThan(844 * 0.6));
+    expect(tester.getCenter(web).dy, lessThan(80));
     for (var i = 0;
         i < 40 && find.text('Not available right now').evaluate().isEmpty;
         i++) {

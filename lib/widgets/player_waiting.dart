@@ -42,10 +42,13 @@ class PlayerWaitingView extends StatelessWidget {
   final String title;
   final String? subtitle;
   final bool unavailable;
+
+  /// Name of the server being tried, shown above the progress bar.
+  final String? server;
   final VoidCallback onBack;
   final VoidCallback? onRetry;
 
-  /// Further options for an unavailable title.
+  /// Further options, shown in the top right corner.
   final List<Widget> actions;
 
   const PlayerWaitingView({
@@ -54,6 +57,7 @@ class PlayerWaitingView extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.unavailable = false,
+    this.server,
     required this.onBack,
     this.onRetry,
     this.actions = const [],
@@ -100,6 +104,16 @@ class PlayerWaitingView extends StatelessWidget {
                       ],
                     ),
                   ),
+                  for (final action in actions)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: ConstrainedBox(
+                        // Leaves room for the title on small phones.
+                        constraints: BoxConstraints(
+                            maxWidth: MediaQuery.sizeOf(context).width * 0.5),
+                        child: action,
+                      ),
+                    ),
                 ],
               ),
               Expanded(
@@ -110,6 +124,21 @@ class PlayerWaitingView extends StatelessWidget {
                   ),
                 ),
               ),
+              if (!unavailable && server != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: AnimatedSwitcher(
+                    duration: Motion.of(context, Motion.short),
+                    child: Text(
+                      'Trying $server',
+                      key: ValueKey(server),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ),
+                ),
               if (!unavailable)
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 12),
@@ -152,23 +181,16 @@ class PlayerWaitingView extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white70, fontSize: 14),
             ),
-            const SizedBox(height: 18),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (onRetry != null)
-                  FilledButton(
-                    onPressed: onRetry,
-                    style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFF111113)),
-                    child: const Text('Try again'),
-                  ),
-                ...actions,
-              ],
-            ),
+            if (onRetry != null) ...[
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: onRetry,
+                style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: const Color(0xFF111113)),
+                child: const Text('Try again'),
+              ),
+            ],
           ],
         ),
       );
