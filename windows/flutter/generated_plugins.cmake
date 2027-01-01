@@ -8,8 +8,8 @@ list(APPEND FLUTTER_PLUGIN_LIST
   permission_handler_windows
   screen_brightness_windows
   screen_retriever
-  share_plus
   url_launcher_windows
+  share_plus
   video_player_win
   window_manager
   window_to_front
