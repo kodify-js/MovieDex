@@ -1,0 +1,41 @@
+name: Release Windows
+
+# Publishes the Windows build to Shorebird and keeps the zip as an artifact
+# to attach to the GitHub release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shorebirdtech/setup-shorebird@v1
+      - name: Write build configuration
+        env:
+          ENV_JSON: ${{ secrets.ENV_JSON }}
+        run: |
+          [[ -n "$ENV_JSON" ]] || { echo "ENV_JSON secret is missing" >&2; exit 1; }
+          printf '%s' "$ENV_JSON" > env.json
+      - name: Shorebird release
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: shorebird release windows --flutter-version=3.50.1 --dart-define-from-file=env.json
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "MovieDex-Windows-v$version.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moviedex-windows
+          path: MovieDex-Windows-*.zip
+          if-no-files-found: error

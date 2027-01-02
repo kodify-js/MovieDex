@@ -37,6 +37,11 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # Jetifying the debug engine needs more heap than gradle.properties allows.
+      - name: Raise Gradle heap
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx6G -XX:MaxMetaspaceSize=1G' >> ~/.gradle/gradle.properties
       - name: Build debug APK
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
@@ -45,3 +50,15 @@ jobs:
         with:
           name: moviedex-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+
+  build-windows:
+    needs: analyze-and-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
