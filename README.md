@@ -27,11 +27,11 @@ MovieDex is an open-source Flutter app for browsing and watching movies, shows, 
 
 | Home | Title details | Explore |
 | :---: | :---: | :---: |
-| ![Mobile Home with a featured film and the bottom navigation](.github/images/moviedex-mobile-home.webp) | ![Title details with a synopsis and playback and download controls](.github/images/moviedex-mobile-details.webp) | ![Discover in Explore mode with an Adventure filter and a poster grid](.github/images/moviedex-mobile-explore.webp) |
+| <img src=".github/images/moviedex-mobile-home.webp" alt="Mobile Home with a featured film and the bottom navigation" width="240"> | <img src=".github/images/moviedex-mobile-details.webp" alt="Title details with a synopsis and playback and download controls" width="240"> | <img src=".github/images/moviedex-mobile-explore.webp" alt="Discover in Explore mode with an Adventure filter and a poster grid" width="240"> |
 
 | Downloads | My List | Settings |
 | :---: | :---: | :---: |
-| ![Active, paused, and completed downloads in Library](.github/images/moviedex-mobile-downloads.webp) | ![Saved titles under My List in Library](.github/images/moviedex-mobile-watchlist.webp) | ![Mobile playback settings with player, resume, and seek controls](.github/images/moviedex-mobile-settings.webp) |
+| <img src=".github/images/moviedex-mobile-downloads.webp" alt="Active, paused, and completed downloads in Library" width="240"> | <img src=".github/images/moviedex-mobile-watchlist.webp" alt="Saved titles under My List in Library" width="240"> | <img src=".github/images/moviedex-mobile-settings.webp" alt="Mobile playback settings with player, resume, and seek controls" width="240"> |
 
 ### Desktop
 
