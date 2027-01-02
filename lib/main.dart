@@ -40,6 +40,7 @@ import 'package:moviedex/services/settings_service.dart';
 import 'package:moviedex/services/update_service.dart';
 import 'package:moviedex/services/watch_history_service.dart';
 import 'package:moviedex/utils/orientation.dart';
+import 'package:moviedex/utils/title_link.dart';
 import 'package:provider/provider.dart';
 
 export 'package:moviedex/pages/home_page.dart' show HomePage;
@@ -203,6 +204,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           routes: {
             '/': (context) => const SplashScreen(),
           },
+          // A link that starts the app waits for the splash screen, which then
+          // opens the title on top of Home.
+          onGenerateInitialRoutes: (initialRoute) => [
+            MaterialPageRoute(
+              settings: const RouteSettings(name: '/'),
+              builder: (context) =>
+                  SplashScreen(link: TitleLink.parse(initialRoute)),
+            ),
+          ],
           onGenerateRoute: (routeSettings) {
             final settings = routeSettings;
             if (settings.name == '/home') {
@@ -211,42 +221,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               );
             }
 
-            if (settings.name?.contains('/movie') ?? false) {
-              try {
-                final parts = settings.name!.split('/');
-                if (parts.length >= 4) {
-                  final title = parts[2].replaceAll("-", " ");
-                  final id = int.parse(parts[3]);
-                  return MaterialPageRoute(
-                    builder: (context) => Infopage(
-                      id: id,
-                      type: 'movie',
-                      title: title,
-                    ),
-                  );
-                }
-              } catch (e) {
-                debugPrint('Error parsing movie route: $e');
-              }
-            }
-
-            if (settings.name?.contains('/tv') ?? false) {
-              try {
-                final parts = settings.name!.split('/');
-                if (parts.length >= 4) {
-                  final title = parts[2].replaceAll("-", " ");
-                  final id = int.parse(parts[3]);
-                  return MaterialPageRoute(
-                    builder: (context) => Infopage(
-                      id: id,
-                      type: 'tv',
-                      title: title,
-                    ),
-                  );
-                }
-              } catch (e) {
-                debugPrint('Error parsing TV route: $e');
-              }
+            final link = TitleLink.parse(settings.name);
+            if (link != null) {
+              return MaterialPageRoute(
+                builder: (context) =>
+                    Infopage(id: link.id, type: link.type, title: link.title),
+              );
             }
 
             // Default fallback

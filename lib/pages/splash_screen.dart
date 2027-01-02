@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:moviedex/pages/info_page.dart';
 import 'package:moviedex/services/update_service.dart';
+import 'package:moviedex/utils/title_link.dart';
 import 'dart:async';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:moviedex/services/settings_service.dart';
@@ -10,7 +12,10 @@ import 'package:moviedex/widgets/brand.dart';
 import 'package:moviedex/widgets/motion.dart';
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
+  /// Title to open once the app is ready, when a shared link started it.
+  final TitleLink? link;
+
+  const SplashScreen({super.key, this.link});
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
@@ -280,7 +285,15 @@ class _SplashScreenState extends State<SplashScreen>
   void _navigateToHome() {
     if (!mounted || _isNavigating) return;
     _isNavigating = true;
-    Navigator.of(context).pushReplacementNamed('/home');
+    final navigator = Navigator.of(context);
+    final link = widget.link;
+    navigator.pushReplacementNamed('/home');
+    if (link != null) {
+      navigator.push(MaterialPageRoute(
+        builder: (context) =>
+            Infopage(id: link.id, type: link.type, title: link.title),
+      ));
+    }
   }
 
   @override
