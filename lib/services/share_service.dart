@@ -8,7 +8,7 @@ import 'package:moviedex/api/class/content_class.dart';
 import 'package:share_plus/share_plus.dart';
 
 class ShareService {
-  static const String domain = 'https://moviedex.co';
+  static const String domain = 'https://moviedex.aviralsharma.tech';
   static const _coverAsset = 'assets/images/moviedex-cover.webp';
 
   static Future<void> shareContent(
@@ -117,7 +117,7 @@ class ShareService {
   static Future<bool> handleDeepLink(String link) async {
     try {
       final uri = Uri.parse(link);
-      if (uri.host == 'moviedex.co') {
+      if (uri.host == 'moviedex.aviralsharma.tech') {
         final pathSegments = uri.pathSegments;
         if (pathSegments.length >= 2) {
           final id = int.tryParse(pathSegments[1]);

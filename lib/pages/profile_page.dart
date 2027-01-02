@@ -2,6 +2,8 @@ import 'package:appwrite/models.dart' as appwrite;
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:moviedex/api/models/list_item_model.dart';
+import 'package:moviedex/models/downloads_manager.dart';
+import 'package:moviedex/pages/downloads_page.dart';
 import 'package:moviedex/pages/info_page.dart';
 import 'package:moviedex/pages/settings/manage_titles_page.dart';
 import 'package:moviedex/pages/settings_page.dart';
@@ -24,6 +26,7 @@ import 'package:moviedex/widgets/saved_title_options.dart';
 import 'package:moviedex/widgets/motion.dart';
 import 'package:moviedex/widgets/page_header.dart';
 import 'package:moviedex/widgets/poster_card.dart';
+import 'package:moviedex/widgets/profile_card.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -42,6 +45,9 @@ class _ProfilePageState extends State<ProfilePage>
   StreamSubscription<bool>? _incognitoSub;
   Listenable? _savedTitles;
   late Future<appwrite.User?> _userFuture = _getCurrentUser();
+
+  /// Later refreshes keep showing the known account instead of a placeholder.
+  bool _userLoaded = false;
 
   @override
   bool get wantKeepAlive => true; // Keep page state alive
@@ -201,10 +207,13 @@ class _ProfilePageState extends State<ProfilePage>
                       sliver: SliverList.list(
                         children: [
                           FadeInUp(
-                            child: _buildProfileHeader(
-                              currentUser,
-                              loading: snapshot.connectionState ==
-                                  ConnectionState.waiting,
+                            // Every list change is also sent to this stream.
+                            child: StreamBuilder<void>(
+                              stream: _watchHistoryController.stream,
+                              builder: (context, _) => _buildProfileCard(
+                                currentUser,
+                                loading: !_userLoaded,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -240,6 +249,8 @@ class _ProfilePageState extends State<ProfilePage>
       }
     } catch (e) {
       debugPrint('Error getting current user: $e');
+    } finally {
+      _userLoaded = true;
     }
     return null;
   }
@@ -270,120 +281,43 @@ class _ProfilePageState extends State<ProfilePage>
     );
   }
 
-  static String _initial(appwrite.User user) {
-    final source = user.name.trim().isNotEmpty ? user.name : user.email;
-    final trimmed = source.trim();
-    return trimmed.isEmpty ? 'U' : trimmed.substring(0, 1).toUpperCase();
-  }
-
-  Widget _buildProfileHeader(appwrite.User? user, {bool loading = false}) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        color: scheme.surfaceContainer,
-      ),
-      child: AnimatedSwitcher(
-        duration: Motion.of(context, Motion.medium),
-        child: loading
-            ? const SizedBox(
-                key: ValueKey('loading'),
-                height: 84,
-                child: Center(child: CircularProgressIndicator()),
-              )
-            : KeyedSubtree(
-                key: ValueKey(user?.$id ?? 'guest'),
-                child: _buildHeaderContent(user),
-              ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderContent(appwrite.User? user) {
-    final scheme = Theme.of(context).colorScheme;
-    final identity = Row(
-      children: [
-        CircleAvatar(
-          radius: 28,
-          backgroundColor: scheme.surfaceContainerHighest,
-          foregroundColor: Colors.white,
-          child: user == null
-              ? const Icon(AppIcons.personFill, size: 30)
-              : Text(
-                  _initial(user),
-                  style: const TextStyle(
-                      fontSize: 22, fontWeight: FontWeight.w700),
+  Widget _buildProfileCard(appwrite.User? user, {required bool loading}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: ListenableBuilder(
+        listenable: DownloadsManager.instance,
+        builder: (context, _) => ProfileCard(
+          loading: loading,
+          account: user == null
+              ? null
+              : ProfileAccount(
+                  id: user.$id,
+                  name: user.name,
+                  email: user.email,
+                  memberSince: DateTime.tryParse(user.registration)?.toLocal(),
                 ),
-        ),
-        const SizedBox(width: 18),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                user == null
-                    ? 'Guest'
-                    : user.name.trim().isNotEmpty
-                        ? user.name
-                        : 'User',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  letterSpacing: -0.4,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                user?.email ?? 'Log in to sync your list and history',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 15),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-    final actions = Wrap(
-      spacing: 10,
-      runSpacing: 10,
-      children: user == null
-          ? [
-              GlassButton(
-                primary: true,
-                icon: AppIcons.login,
-                label: 'Log in',
-                onPressed: () => _openAuth(const LoginPage()),
-              ),
-              GlassButton(
-                icon: AppIcons.personAdd,
-                label: 'Sign up',
-                onPressed: () => _openAuth(const SignupPage()),
-              ),
-            ]
-          : [
-              GlassButton(
-                label: 'Log out',
-                onPressed: () => _handleLogout(context),
-              ),
-            ],
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) => constraints.maxWidth >= 640
-          ? Row(children: [
-              Expanded(child: identity),
-              const SizedBox(width: 20),
-              actions,
-            ])
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [identity, const SizedBox(height: 20), actions],
+          stats: [
+            ProfileStat(
+              value: ListService.instance.getList().length,
+              label: 'My List',
+              onTap: () => _pushAndRefresh(const MyListPage()),
             ),
+            ProfileStat(
+              value: WatchHistoryService.instance.getWatchHistory().length,
+              label: 'Watched',
+              onTap: () => _pushAndRefresh(const WatchHistoryPage()),
+            ),
+            ProfileStat(
+              value: DownloadsManager.instance.getDownloads().length,
+              label: 'Downloads',
+              onTap: () => _pushAndRefresh(const DownloadsPage()),
+            ),
+          ],
+          onLogin: () => _openAuth(const LoginPage()),
+          onSignup: () => _openAuth(const SignupPage()),
+          onLogout: () => _handleLogout(context),
+        ),
+      ),
     );
   }
 

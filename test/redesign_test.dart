@@ -27,6 +27,7 @@ import 'package:moviedex/widgets/brand.dart';
 import 'package:moviedex/widgets/glass.dart';
 import 'package:moviedex/widgets/media_rails.dart';
 import 'package:moviedex/widgets/player_waiting.dart';
+import 'package:moviedex/widgets/profile_card.dart';
 
 const _sizes = {
   'small phone': Size(320, 568),
@@ -275,6 +276,60 @@ void main() {
         await tester.tap(find.text('Library'));
         await tester.pumpAndSettle();
         expect(index, 1);
+      });
+
+      testWidgets('profile card fits: $name, text x$scale', (tester) async {
+        final taps = <String>[];
+        Future<void> show(ProfileAccount? account, {bool loading = false}) =>
+            _pump(
+              tester,
+              Scaffold(
+                body: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: ProfileCard(
+                    account: account,
+                    loading: loading,
+                    stats: [
+                      for (final label in ['My List', 'Watched', 'Downloads'])
+                        ProfileStat(
+                            value: 1284,
+                            label: label,
+                            onTap: () => taps.add(label)),
+                    ],
+                    onLogin: () => taps.add('login'),
+                    onSignup: () => taps.add('signup'),
+                    onLogout: () => taps.add('logout'),
+                  ),
+                ),
+              ),
+              size: size,
+              textScale: scale,
+            );
+        Future<void> tap(String label) async {
+          await tester.ensureVisible(find.text(label));
+          await tester.tap(find.text(label));
+        }
+
+        await show(null, loading: true);
+        expect(find.text('Guest'), findsNothing);
+        expect(find.text('Log in'), findsNothing);
+
+        await show(null);
+        await tester.pumpAndSettle();
+        await tap('Log in');
+        await tap('Sign up');
+        await tap('Watched');
+
+        await show(ProfileAccount(
+          id: '1',
+          name: 'Alexandria Featherstonehaugh-Montgomery',
+          email: 'a.very.long.address.for.testing@example.com',
+          memberSince: DateTime(2024, 5),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('Member since 2024'), findsOneWidget);
+        await tap('Log out');
+        expect(taps, ['login', 'signup', 'Watched', 'logout']);
       });
 
       testWidgets('auth pages fit: $name, text x$scale', (tester) async {
